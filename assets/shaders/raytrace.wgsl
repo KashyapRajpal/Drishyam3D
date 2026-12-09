@@ -10,6 +10,18 @@ const STACK_CAPACITY : u32 = 64u;
 const MAX_BOUNCES : u32 = 16u;
 const MAX_SAMPLES_PER_FRAME : u32 = 16u;
 const PI : f32 = 3.141592653589793;
+const FLOAT32_EXPONENT_MASK : u32 = 0x7f800000u;
+
+// Bit-pattern non-finite test (NaN or +/-Infinity). Float comparisons such as x != x may be
+// folded away by the shader compiler, so the exponent bits are inspected directly.
+// Mirrors isNonFiniteFloat32() in scripts/engine/raytracing/gpu/gpu-ray-helpers.js.
+fn isNonFinite(value : f32) -> bool {
+    return (bitcast<u32>(value) & FLOAT32_EXPONENT_MASK) == FLOAT32_EXPONENT_MASK;
+}
+
+fn hasNonFinite(value : vec3<f32>) -> bool {
+    return isNonFinite(value.x) || isNonFinite(value.y) || isNonFinite(value.z);
+}
 
 struct Vertex {
     position : vec4<f32>,
@@ -108,7 +120,7 @@ struct WorldHit {
 @group(0) @binding(7) var<storage, read_write> diagnostics : Diagnostics;
 
 @group(1) @binding(0) var previousAccumulation : texture_2d<f32>;
-@group(1) @binding(1) var nextAccumulation : texture_storage_2d<rgba16float, write>;
+@group(1) @binding(1) var nextAccumulation : texture_storage_2d<rgba32float, write>;
 
 fn noLocalHit(tMax : f32) -> LocalHit {
     return LocalHit(0u, tMax, INVALID_INDEX, 0u, vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
@@ -457,7 +469,7 @@ fn samplePath(pixel : vec2<u32>, rng : ptr<function, u32>) -> vec3<f32> {
 
         let nextDirection = sampleCosineHemisphere(hit.shadingNormal, rng);
         throughput *= material.baseColor.xyz;
-        if (any(throughput != throughput)
+        if (hasNonFinite(throughput)
             || any(abs(throughput) >= vec3<f32>(INFINITY_DISTANCE))
             || max(throughput.x, max(throughput.y, throughput.z)) <= 0.0) {
             break;
@@ -503,7 +515,7 @@ fn cs_raytrace(@builtin(global_invocation_id) invocation : vec3<u32>) {
         let previous = textureLoad(previousAccumulation, vec2<i32>(pixel), 0).xyz;
         average = (previous * f32(oldSampleCount) + batchSampleSum) / f32(nextSampleCount);
     }
-    if (any(average != average) || any(abs(average) >= vec3<f32>(INFINITY_DISTANCE))) {
+    if (hasNonFinite(average) || any(abs(average) >= vec3<f32>(INFINITY_DISTANCE))) {
         atomicAdd(&diagnostics.nonFiniteCount, 1u);
         average = vec3<f32>(0.0);
     }

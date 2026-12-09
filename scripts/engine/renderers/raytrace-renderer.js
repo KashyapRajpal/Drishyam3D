@@ -6,6 +6,7 @@ import {
     packFrameUniforms,
 } from '../raytracing/gpu/gpu-ray-layout.js';
 import { packGpuScene } from '../raytracing/gpu/gpu-scene-packer.js';
+import { DEFAULT_SAMPLE_CAP, MAX_SAMPLE_CAP, samplesThisFrame } from '../raytracing/core/sample-budget.js';
 import {
     advanceAccumulationTargets,
     assertRayTracingDeviceSupport,
@@ -29,6 +30,7 @@ const WORKGROUP_SIZE = 8;
 const DISPLAY_SHADER_MARKER = '// === RAYTRACE DISPLAY SHADER ===';
 const MAX_BOUNCES = 16;
 const MAX_SAMPLES_PER_FRAME = 16;
+const CAMERA_KEY_LENGTH = 12;
 const REVISION_FIELDS = Object.freeze([
     'geometryRevision',
     'instanceRevision',
@@ -43,17 +45,28 @@ const DEFAULT_SETTINGS = Object.freeze({
     seed: 0x12345678,
     maxBounces: 4,
     samplesPerFrame: 1,
+    maxSamples: DEFAULT_SAMPLE_CAP,
 });
 
-function cameraKey(cameraFrame, width, height) {
-    return [
-        width,
-        height,
-        ...cameraFrame.eye,
-        ...cameraFrame.forward,
-        ...cameraFrame.up,
-        cameraFrame.tanHalfFovY,
-    ].join(',');
+/** Writes width, height, eye, forward, up, and tan(fov/2) into a preallocated key. */
+function writeCameraKey(target, cameraFrame, width, height) {
+    target[0] = width;
+    target[1] = height;
+    target.set(cameraFrame.eye, 2);
+    target.set(cameraFrame.forward, 5);
+    target.set(cameraFrame.up, 8);
+    target[11] = cameraFrame.tanHalfFovY;
+    return target;
+}
+
+/** Element-wise equality with NaN equal to NaN, matching the former string-key comparison. */
+function sameKey(a, b) {
+    for (let index = 0; index < a.length; index += 1) {
+        const x = a[index];
+        const y = b[index];
+        if (x !== y && !(x !== x && y !== y)) return false;
+    }
+    return true;
 }
 
 function firstLight(scene) {
@@ -67,21 +80,14 @@ function firstLight(scene) {
     };
 }
 
-function revisionsKey(revisions = {}) {
-    return REVISION_FIELDS.map((field) => {
+function writeRevisionKey(target, revisions = {}) {
+    for (let index = 0; index < REVISION_FIELDS.length; index += 1) {
+        const field = REVISION_FIELDS[index];
         const value = revisions[field] ?? 0;
         if (!Number.isInteger(value) || value < 0) throw new Error(`${field} must be a non-negative integer.`);
-        return value;
-    }).join(':');
-}
-
-function float16ToNumber(value) {
-    const sign = (value & 0x8000) ? -1 : 1;
-    const exponent = (value >> 10) & 0x1f;
-    const fraction = value & 0x03ff;
-    if (exponent === 0) return sign * fraction * (2 ** -24);
-    if (exponent === 0x1f) return fraction ? NaN : sign * Infinity;
-    return sign * (1 + fraction / 1024) * (2 ** (exponent - 15));
+        target[index] = value;
+    }
+    return target;
 }
 
 /** WebGPU primary visibility, direct lighting, hard shadows, and display pass. */
@@ -103,8 +109,13 @@ export class RayTraceRenderer extends Renderer {
         this.displayBindGroups = null;
         this.settings = { ...DEFAULT_SETTINGS };
         this.sampleCount = 0;
-        this.lastCameraKey = null;
-        this.lastRevisionKey = null;
+        this.cameraKey = new Float64Array(CAMERA_KEY_LENGTH);
+        this.lastCameraKey = new Float64Array(CAMERA_KEY_LENGTH);
+        this.hasLastCameraKey = false;
+        this.revisionKey = new Float64Array(REVISION_FIELDS.length);
+        this.lastRevisionKey = new Float64Array(REVISION_FIELDS.length);
+        this.hasLastRevisionKey = false;
+        this.displayUniforms = new Float32Array(4);
         this.diagnostics = { stackOverflows: 0, nonFinite: 0, rays: 0 };
         this.initialized = false;
         this.destroyed = false;
@@ -163,7 +174,11 @@ export class RayTraceRenderer extends Renderer {
             || next.samplesPerFrame > MAX_SAMPLES_PER_FRAME) {
             throw new Error(`samplesPerFrame must be an integer in [1, ${MAX_SAMPLES_PER_FRAME}].`);
         }
-        const changed = Object.keys(next).some((key) => next[key] !== this.settings[key]);
+        if (!Number.isInteger(next.maxSamples) || next.maxSamples < 1 || next.maxSamples > MAX_SAMPLE_CAP) {
+            throw new Error(`maxSamples must be an integer in [1, ${MAX_SAMPLE_CAP}].`);
+        }
+        // maxSamples only gates how many samples are traced; changing it keeps the running average.
+        const changed = Object.keys(next).some((key) => key !== 'maxSamples' && next[key] !== this.settings[key]);
         this.settings = next;
         if (changed) this.resetAccumulation();
     }
@@ -199,8 +214,8 @@ export class RayTraceRenderer extends Renderer {
 
     resetAccumulation() {
         this.sampleCount = 0;
-        this.lastCameraKey = null;
-        this.lastRevisionKey = null;
+        this.hasLastCameraKey = false;
+        this.hasLastRevisionKey = false;
         if (this.accumulationTargets && !this.accumulationTargets.destroyed) {
             this.accumulationTargets.readIndex = 0;
         }
@@ -226,7 +241,7 @@ export class RayTraceRenderer extends Renderer {
         this.accumulationTargets = resizeAccumulationTargets(this.device, previous, width, height);
         if (this.accumulationTargets !== previous) {
             this.sampleCount = 0;
-            this.lastCameraKey = null;
+            this.hasLastCameraKey = false;
             this.rebuildBindGroups();
         }
     }
@@ -245,59 +260,62 @@ export class RayTraceRenderer extends Renderer {
             fovY: scene.camera?.fovY || 45 * Math.PI / 180,
             aspect: width / height,
         });
-        const nextCameraKey = cameraKey(cameraFrame, width, height);
-        const nextRevisionKey = revisionsKey(drawable.revisions);
-        if ((this.lastCameraKey !== null && this.lastCameraKey !== nextCameraKey)
-            || (this.lastRevisionKey !== null && this.lastRevisionKey !== nextRevisionKey)) {
+        const nextCameraKey = writeCameraKey(this.cameraKey, cameraFrame, width, height);
+        const nextRevisionKey = writeRevisionKey(this.revisionKey, drawable.revisions);
+        if ((this.hasLastCameraKey && !sameKey(this.lastCameraKey, nextCameraKey))
+            || (this.hasLastRevisionKey && !sameKey(this.lastRevisionKey, nextRevisionKey))) {
             this.sampleCount = 0;
             this.accumulationTargets.readIndex = 0;
         }
-        this.lastCameraKey = nextCameraKey;
-        this.lastRevisionKey = nextRevisionKey;
+        this.lastCameraKey.set(nextCameraKey);
+        this.hasLastCameraKey = true;
+        this.lastRevisionKey.set(nextRevisionKey);
+        this.hasLastRevisionKey = true;
 
-        const light = firstLight(scene);
-        const uniforms = packFrameUniforms({
-            cameraFrame,
-            width,
-            height,
-            sampleIndex: this.sampleCount,
-            frameSeed: this.settings.seed,
-            maxBounces: this.settings.maxBounces,
-            samplesPerFrame: this.settings.samplesPerFrame,
-            lightType: light.type || 'rect',
-            flags: this.packedScene.metadata.tlasNodeCount > 0 ? FRAME_FLAG_HAS_TLAS : 0,
-            rayEpsilon: 1e-4 * Math.max(1, scene.bounds?.radius || 0),
-            exposure: this.settings.exposure,
-            environmentIntensity: this.settings.environmentIntensity,
-            environment: scene.environment?.color || [0, 0, 0],
-            light,
-        });
-        uploadGpuRayFrameUniforms(device, this.frameResources, uniforms);
-        clearGpuRayDiagnostics(device, this.frameResources);
-        device.queue.writeBuffer(
-            this.frameResources.displayUniformBuffer,
-            0,
-            new Float32Array([this.settings.exposure, 0, 0, 0]),
-        );
-
+        // Zero when the cap is reached: no trace and no ping-pong advance, so the display
+        // below keeps showing the latest accumulated result (readIndex always points at it).
+        const traced = samplesThisFrame(this.sampleCount, this.settings.samplesPerFrame, this.settings.maxSamples);
         const pair = getAccumulationPair(this.accumulationTargets);
-        const compute = encoder.beginComputePass({ label: 'Ray tracing direct-light pass' });
-        compute.setPipeline(this.tracePipeline);
-        compute.setBindGroup(0, this.sceneBindGroup);
-        compute.setBindGroup(1, this.accumulationBindGroups[pair.readIndex]);
-        compute.dispatchWorkgroups(Math.ceil(width / WORKGROUP_SIZE), Math.ceil(height / WORKGROUP_SIZE));
-        compute.end();
-        const diagnosticsMapState = this.frameResources.diagnosticsReadbackBuffer.mapState;
-        if (encoder.copyBufferToBuffer && (diagnosticsMapState == null || diagnosticsMapState === 'unmapped')) {
-            encoder.copyBufferToBuffer(
-                this.frameResources.diagnosticsBuffer,
-                0,
-                this.frameResources.diagnosticsReadbackBuffer,
-                0,
-                DIAGNOSTICS_SIZE,
-            );
+        if (traced > 0) {
+            const light = firstLight(scene);
+            const uniforms = packFrameUniforms({
+                cameraFrame,
+                width,
+                height,
+                sampleIndex: this.sampleCount,
+                frameSeed: this.settings.seed,
+                maxBounces: this.settings.maxBounces,
+                samplesPerFrame: traced,
+                lightType: light.type || 'rect',
+                flags: this.packedScene.metadata.tlasNodeCount > 0 ? FRAME_FLAG_HAS_TLAS : 0,
+                rayEpsilon: 1e-4 * Math.max(1, scene.bounds?.radius || 0),
+                exposure: this.settings.exposure,
+                environmentIntensity: this.settings.environmentIntensity,
+                environment: scene.environment?.color || [0, 0, 0],
+                light,
+            });
+            uploadGpuRayFrameUniforms(device, this.frameResources, uniforms);
+            clearGpuRayDiagnostics(encoder, this.frameResources);
+            const compute = encoder.beginComputePass({ label: 'Ray tracing direct-light pass' });
+            compute.setPipeline(this.tracePipeline);
+            compute.setBindGroup(0, this.sceneBindGroup);
+            compute.setBindGroup(1, this.accumulationBindGroups[pair.readIndex]);
+            compute.dispatchWorkgroups(Math.ceil(width / WORKGROUP_SIZE), Math.ceil(height / WORKGROUP_SIZE));
+            compute.end();
+            const diagnosticsMapState = this.frameResources.diagnosticsReadbackBuffer.mapState;
+            if (encoder.copyBufferToBuffer && (diagnosticsMapState == null || diagnosticsMapState === 'unmapped')) {
+                encoder.copyBufferToBuffer(
+                    this.frameResources.diagnosticsBuffer,
+                    0,
+                    this.frameResources.diagnosticsReadbackBuffer,
+                    0,
+                    DIAGNOSTICS_SIZE,
+                );
+            }
         }
 
+        this.displayUniforms[0] = this.settings.exposure;
+        device.queue.writeBuffer(this.frameResources.displayUniformBuffer, 0, this.displayUniforms);
         const display = encoder.beginRenderPass({
             label: 'Ray tracing display pass',
             colorAttachments: [{
@@ -308,12 +326,14 @@ export class RayTraceRenderer extends Renderer {
             }],
         });
         display.setPipeline(this.displayPipeline);
-        display.setBindGroup(0, this.displayBindGroups[pair.writeIndex]);
+        display.setBindGroup(0, this.displayBindGroups[traced > 0 ? pair.writeIndex : pair.readIndex]);
         display.draw(3);
         display.end();
 
-        advanceAccumulationTargets(this.accumulationTargets);
-        this.sampleCount += this.settings.samplesPerFrame;
+        if (traced > 0) {
+            advanceAccumulationTargets(this.accumulationTargets);
+            this.sampleCount += traced;
+        }
     }
 
     async readDiagnostics() {
@@ -332,13 +352,13 @@ export class RayTraceRenderer extends Renderer {
         return { ...this.diagnostics };
     }
 
-    /** Deterministic rgba16float readback hook used by GPU/CPU parity tests. */
+    /** Deterministic rgba32float readback hook used by GPU/CPU parity tests. */
     async readAccumulation() {
         if (!this.accumulationTargets || this.sampleCount === 0) {
             throw new Error('No ray tracing accumulation is available to read.');
         }
         const { width, height, textures, readIndex } = this.accumulationTargets;
-        const unpaddedBytesPerRow = width * 8;
+        const unpaddedBytesPerRow = width * 16;
         const bytesPerRow = Math.ceil(unpaddedBytesPerRow / 256) * 256;
         const readback = this.device.createBuffer({
             label: 'Ray tracing accumulation readback',
@@ -356,17 +376,12 @@ export class RayTraceRenderer extends Renderer {
             this.device.queue.submit([encoder.finish()]);
             await readback.mapAsync(GPUMapMode.READ);
             mapped = true;
-            const source = new Uint16Array(readback.getMappedRange());
-            const sourceRowStride = bytesPerRow / 2;
+            const source = new Float32Array(readback.getMappedRange());
+            const sourceRowStride = bytesPerRow / 4;
+            const rowLength = width * 4;
             const data = new Float32Array(width * height * 4);
             for (let y = 0; y < height; y += 1) {
-                for (let x = 0; x < width; x += 1) {
-                    const sourceOffset = y * sourceRowStride + x * 4;
-                    const targetOffset = (y * width + x) * 4;
-                    for (let channel = 0; channel < 4; channel += 1) {
-                        data[targetOffset + channel] = float16ToNumber(source[sourceOffset + channel]);
-                    }
-                }
+                data.set(source.subarray(y * sourceRowStride, y * sourceRowStride + rowLength), y * rowLength);
             }
             return { width, height, spp: this.sampleCount, data };
         } finally {
@@ -381,6 +396,7 @@ export class RayTraceRenderer extends Renderer {
             renderMode: 'raytrace-gpu',
             drawableKind: this.drawable ? 'raytrace' : 'none',
             spp: this.sampleCount,
+            sppCap: this.settings.maxSamples,
             triangleCount: this.packedScene?.metadata?.triangleCount || 0,
             instanceCount: this.packedScene?.metadata?.instanceCount || 0,
             diagnostics: { ...this.diagnostics },

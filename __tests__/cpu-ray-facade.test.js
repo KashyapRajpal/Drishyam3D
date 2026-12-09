@@ -57,3 +57,32 @@ describe('CPU ray facade', () => {
     expect(canvas.removeEventListener).toHaveBeenCalledTimes(4);
   });
 });
+
+describe('CPU ray facade sample cap', () => {
+  test('a cap-only settings change keeps accumulation, while other changes re-initialize', async () => {
+    const controller = {
+      initialize: jest.fn(), render: jest.fn(), reset: jest.fn(), setSampleCap: jest.fn(),
+      pause: jest.fn(), getStats: jest.fn(() => ({ spp: 0, sppCap: 100000 })), destroy: jest.fn(),
+    };
+    const engine = await initCpuRayEngine({
+      canvas: mockCanvas(),
+      workerFactory: jest.fn(),
+      controllerFactory: () => controller,
+      settings: { resolutionScale: 1, maxDimension: 256 },
+    });
+    engine.loadCornellBox();
+    expect(controller.initialize).toHaveBeenCalledTimes(1);
+    expect(controller.initialize.mock.calls[0][2]).toMatchObject({ maxSamples: 100000 });
+
+    engine.setSettings({ maxSamples: 500 });
+    expect(controller.setSampleCap).toHaveBeenCalledWith(500);
+    expect(controller.initialize).toHaveBeenCalledTimes(1);
+    expect(controller.reset).not.toHaveBeenCalled();
+
+    engine.setSettings({ maxSamples: 500, samplesPerFrame: 2 });
+    expect(controller.initialize).toHaveBeenCalledTimes(2);
+    expect(controller.initialize.mock.calls[1][2]).toMatchObject({ maxSamples: 500, samplesPerFrame: 2 });
+    expect(controller.setSampleCap).toHaveBeenCalledTimes(1);
+    engine.destroy();
+  });
+});

@@ -10,12 +10,22 @@ function unsupportedMode(message) {
 function normalizeSceneAsset(source) {
     if (!source) return null;
     const sidecar = source.rayTracing || source;
-    const preparedRayScene = sidecar.preparedRayScene || sidecar.rayScene || sidecar.asset?.rayScene;
-    if (!preparedRayScene) throw new Error('Scene asset requires a prepared RayScene.');
+    const resolve = () => sidecar.preparedRayScene || sidecar.rayScene || sidecar.asset?.rayScene;
+    // glTF sidecars build their prepared scene lazily (`available` says one can be
+    // built), so only read it when a ray mode actually needs it.
+    const lazy = sidecar.available === true;
+    let preparedRayScene = lazy ? null : resolve();
+    if (!lazy && !preparedRayScene) throw new Error('Scene asset requires a prepared RayScene.');
     const sourceRevisions = sidecar.revisions || sidecar.asset?.revisions || {};
     return {
         source,
-        preparedRayScene,
+        get preparedRayScene() {
+            if (!preparedRayScene) {
+                preparedRayScene = resolve();
+                if (!preparedRayScene) throw new Error('Scene asset requires a prepared RayScene.');
+            }
+            return preparedRayScene;
+        },
         revisions: {
             geometryRevision: sidecar.geometryRevision ?? sourceRevisions.geometryRevision ?? 0,
             instanceRevision: sidecar.instanceRevision ?? sourceRevisions.instanceRevision ?? 0,

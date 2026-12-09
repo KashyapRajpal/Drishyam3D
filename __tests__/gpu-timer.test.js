@@ -101,6 +101,31 @@ describe('GpuTimer — readings', () => {
   });
 });
 
+describe('GpuTimer — reuse across frames', () => {
+  test('a newer reading replaces an older one for the same span', async () => {
+    const device = makeDevice();
+    const timer = new GpuTimer(device, 4, () => 1000);
+    frame(timer, ['sort']);
+    await slotBuffers(device)[0].settle([[0, 2_000_000]]);
+    frame(timer, ['sort']);
+    await slotBuffers(device)[0].settle([[0, 5_000_000]]);
+    expect(timer.getDurations()).toEqual({ sort: 5 });
+  });
+
+  test('getDurations returns a new object each call, so a held result never changes under the caller', async () => {
+    const device = makeDevice();
+    const timer = new GpuTimer(device, 4, () => 1000);
+    frame(timer, ['sort']);
+    await slotBuffers(device)[0].settle([[0, 2_000_000]]);
+    const held = timer.getDurations();
+    const later = timer.getDurations();
+    expect(later).not.toBe(held);
+    held.sort = 99;
+    expect(later).toEqual({ sort: 2 });
+    expect(timer.getDurations()).toEqual({ sort: 2 });
+  });
+});
+
 describe('GpuTimer — a hung readback must not freeze the instrument', () => {
   test('frames keep resolving into other slots while one map is stuck', async () => {
     const device = makeDevice();

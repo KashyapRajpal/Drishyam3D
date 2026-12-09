@@ -49,6 +49,7 @@ function mockEncoder(events = []) {
       beginComputePass: jest.fn(() => { events.push('compute-begin'); return computePass; }),
       beginRenderPass: jest.fn(() => { events.push('render-begin'); return renderPass; }),
       copyBufferToBuffer: jest.fn(),
+      clearBuffer: jest.fn(),
     },
     computePass,
     renderPass,
@@ -181,7 +182,7 @@ describe('RayTraceRenderer', () => {
     }
   });
 
-  test('reads padded rgba16float accumulation into tightly packed float32 values', async () => {
+  test('reads padded rgba32float accumulation into tightly packed float32 values', async () => {
     const device = mockDevice();
     device.queue.submit = jest.fn();
     const renderer = new RayTraceRenderer(device, 'bgra8unorm');
@@ -192,8 +193,8 @@ describe('RayTraceRenderer', () => {
     recorded.frame.device = device;
     renderer.record(recorded.frame, drawable);
 
-    const mapped = new Uint16Array(128);
-    mapped.set([0x3c00, 0x3800, 0x0000, 0x3c00]);
+    const mapped = new Float32Array(64);
+    mapped.set([1, 0.5, 0, 1]);
     const readback = {
       size: 256,
       mapAsync: jest.fn(async () => {}),
@@ -213,6 +214,42 @@ describe('RayTraceRenderer', () => {
     expect(copyEncoder.copyTextureToBuffer.mock.calls[0][1]).toMatchObject({ bytesPerRow: 256, rowsPerImage: 1 });
     expect(readback.unmap).toHaveBeenCalledTimes(1);
     expect(readback.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  test('strips 256-byte row padding when reading a multi-row rgba32float accumulation', async () => {
+    const device = mockDevice();
+    device.queue.submit = jest.fn();
+    const renderer = new RayTraceRenderer(device, 'bgra8unorm');
+    const drawable = rayDrawable();
+    renderer.setShader(shaderSource);
+    renderer.prepare(drawable);
+    const recorded = frame(17, 2);
+    recorded.frame.device = device;
+    renderer.record(recorded.frame, drawable);
+
+    // 17 texels x 16 bytes = 272 bytes, padded to 512 bytes per row (128 float32 per row).
+    const mapped = new Float32Array(256);
+    for (let x = 0; x < 17; x += 1) {
+      mapped.set([x, 0, 0, 1], x * 4);
+      mapped.set([100 + x, 0, 0, 1], 128 + x * 4);
+    }
+    const readback = {
+      size: 1024,
+      mapAsync: jest.fn(async () => {}),
+      getMappedRange: jest.fn(() => mapped.buffer),
+      unmap: jest.fn(),
+      destroy: jest.fn(),
+    };
+    device.createBuffer.mockImplementationOnce(() => readback);
+    device.createCommandEncoder.mockReturnValue({
+      copyTextureToBuffer: jest.fn(),
+      finish: jest.fn(() => ({ commands: true })),
+    });
+    const result = await renderer.readAccumulation();
+    expect(result.data).toHaveLength(17 * 2 * 4);
+    expect(result.data[4 * 16]).toBe(16);
+    expect(result.data[17 * 4]).toBe(100);
+    expect(result.data[17 * 4 + 4 * 16]).toBe(116);
   });
 
   test('maps copied diagnostic counters without blocking record()', async () => {
@@ -268,6 +305,112 @@ describe('RayTraceRenderer', () => {
     expect(new DataView(frameWrites.at(-1)[2]).getUint32(FRAME_UNIFORM_OFFSETS.dimensions + 8, true)).toBe(0);
   });
 
+  test('stops tracing at maxSamples, keeps displaying the latest result, and truncates the last batch', () => {
+    const device = mockDevice();
+    const renderer = new RayTraceRenderer(device, 'bgra8unorm');
+    const drawable = rayDrawable();
+    renderer.setShader(shaderSource);
+    renderer.prepare(drawable);
+    renderer.setSettings({ samplesPerFrame: 2, maxSamples: 5 });
+    const recordFrame = () => {
+      const events = [];
+      const recorded = frame(4, 4, camera(), events);
+      recorded.frame.device = device;
+      renderer.record(recorded.frame, drawable);
+      return { events, ...recorded };
+    };
+    const uniformsOf = (recorded) => {
+      const write = device.queue.writeBuffer.mock.calls.filter(([buffer]) => buffer === renderer.frameResources.uniformBuffer).at(-1);
+      return new DataView(write[2]);
+    };
+
+    expect(recordFrame().computePass.dispatchWorkgroups).toHaveBeenCalledTimes(1);
+    expect(renderer.getStats()).toMatchObject({ spp: 2, sppCap: 5 });
+    recordFrame();
+    expect(renderer.getStats().spp).toBe(4);
+
+    const truncated = recordFrame();
+    expect(uniformsOf(truncated).getUint32(FRAME_UNIFORM_OFFSETS.renderSettings + 4, true)).toBe(1);
+    expect(renderer.getStats().spp).toBe(5);
+    expect(truncated.encoder.clearBuffer).toHaveBeenCalledWith(renderer.frameResources.diagnosticsBuffer, 0, 16);
+
+    const capped = recordFrame();
+    expect(capped.events).toEqual(['render-begin', 'render-end']);
+    expect(capped.encoder.beginComputePass).not.toHaveBeenCalled();
+    expect(capped.encoder.copyBufferToBuffer).not.toHaveBeenCalled();
+    expect(renderer.getStats().spp).toBe(5);
+    expect(capped.renderPass.setBindGroup).toHaveBeenCalledWith(0, renderer.displayBindGroups[1]);
+    expect(truncated.renderPass.setBindGroup).toHaveBeenCalledWith(0, renderer.displayBindGroups[1]);
+  });
+
+  test('lowering maxSamples stops immediately, while changing only the cap never resets accumulation', () => {
+    const device = mockDevice();
+    const renderer = new RayTraceRenderer(device, 'bgra8unorm');
+    const drawable = rayDrawable();
+    renderer.setShader(shaderSource);
+    renderer.prepare(drawable);
+    const recorded = frame(4, 4);
+    recorded.frame.device = device;
+    for (let index = 0; index < 4; index += 1) renderer.record(recorded.frame, drawable);
+    expect(renderer.getStats().spp).toBe(4);
+
+    const resetSpy = jest.spyOn(renderer, 'resetAccumulation');
+    renderer.setSettings({ maxSamples: 3 });
+    expect(resetSpy).not.toHaveBeenCalled();
+    expect(renderer.getStats()).toMatchObject({ spp: 4, sppCap: 3 });
+
+    const events = [];
+    const after = frame(4, 4, camera(), events);
+    after.frame.device = device;
+    renderer.record(after.frame, drawable);
+    expect(after.encoder.beginComputePass).not.toHaveBeenCalled();
+    expect(renderer.getStats().spp).toBe(4);
+  });
+
+  test('raising maxSamples resumes from the current count without a reset', () => {
+    const device = mockDevice();
+    const renderer = new RayTraceRenderer(device, 'bgra8unorm');
+    const drawable = rayDrawable();
+    renderer.setShader(shaderSource);
+    renderer.prepare(drawable);
+    renderer.setSettings({ maxSamples: 2 });
+    const recorded = frame(4, 4);
+    recorded.frame.device = device;
+    for (let index = 0; index < 3; index += 1) renderer.record(recorded.frame, drawable);
+    expect(renderer.getStats().spp).toBe(2);
+
+    const resetSpy = jest.spyOn(renderer, 'resetAccumulation');
+    renderer.setSettings({ maxSamples: 6 });
+    expect(resetSpy).not.toHaveBeenCalled();
+    expect(renderer.getStats().spp).toBe(2);
+
+    renderer.record(recorded.frame, drawable);
+    const frameWrites = device.queue.writeBuffer.mock.calls.filter(([buffer]) => buffer === renderer.frameResources.uniformBuffer);
+    const resumed = new DataView(frameWrites.at(-1)[2]);
+    expect(resumed.getUint32(FRAME_UNIFORM_OFFSETS.dimensions + 8, true)).toBe(2);
+    expect(resumed.getUint32(FRAME_UNIFORM_OFFSETS.renderSettings + 4, true)).toBe(1);
+    expect(renderer.getStats().spp).toBe(3);
+    expect(resetSpy).not.toHaveBeenCalled();
+  });
+
+  test('validates maxSamples as an integer in [1, 100000] and still resets for other settings', () => {
+    const device = mockDevice();
+    const renderer = new RayTraceRenderer(device, 'bgra8unorm');
+    const drawable = rayDrawable();
+    renderer.setShader(shaderSource);
+    renderer.prepare(drawable);
+    for (const maxSamples of [0, 100001, 2.5, Number.NaN]) {
+      expect(() => renderer.setSettings({ maxSamples })).toThrow(/maxSamples must be an integer in \[1, 100000\]/);
+    }
+    expect(renderer.getStats().sppCap).toBe(100000);
+
+    const recorded = frame(4, 4);
+    recorded.frame.device = device;
+    renderer.record(recorded.frame, drawable);
+    renderer.setSettings({ samplesPerFrame: 2 });
+    expect(renderer.getStats().spp).toBe(0);
+  });
+
   test('releases replaced scene buffers and destroys all owned resources once', () => {
     const device = mockDevice();
     const renderer = new RayTraceRenderer(device, 'bgra8unorm');
@@ -305,5 +448,9 @@ describe('RayTraceRenderer', () => {
     expect(shaderSource).toContain('if (bounce >= 2u)');
     expect(shaderSource).toContain('batchSampleSum');
     expect(shaderSource).toContain('fn fs_display');
+    expect(shaderSource).toContain('texture_storage_2d<rgba32float, write>');
+    expect(shaderSource).not.toContain('rgba16float');
+    expect(shaderSource).not.toMatch(/average != average|throughput != throughput/);
+    expect(shaderSource).toContain('fn isNonFinite(value : f32)');
   });
 });

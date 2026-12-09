@@ -21,8 +21,8 @@ jest.mock('../scripts/engine/webgpu-helpers.js', () => ({
   createBindGroup: (...args) => mockCreateBindGroup(...args),
 }));
 
-import { getMeshPrimitives, MeshRenderer } from '../scripts/engine/renderers/mesh-renderer.js';
-import { createIdentityMatrix } from '../scripts/engine/matrix.js';
+import { getMeshPrimitives, MeshRenderer, multiplyMatricesInto } from '../scripts/engine/renderers/mesh-renderer.js';
+import { createIdentityMatrix, multiplyMatrices } from '../scripts/engine/matrix.js';
 
 function resource(name) {
   return { name, destroy: jest.fn() };
@@ -68,6 +68,38 @@ function harness() {
   renderer.setPipeline({ getBindGroupLayout: jest.fn() });
   return { renderer, device, frame, pass };
 }
+
+/** Deterministic pseudo-random matrix with values in [-10, 10). */
+function seededMatrix(seed, asFloat64) {
+  let state = seed;
+  const values = Array.from({ length: 16 }, () => {
+    state = (state * 1103515245 + 12345) % 2147483648;
+    return (state / 2147483648) * 20 - 10;
+  });
+  return asFloat64 ? values : new Float32Array(values);
+}
+
+describe('multiplyMatricesInto', () => {
+  test('writes the same bits as multiplyMatrices for float32 and float64 inputs', () => {
+    for (let seed = 1; seed <= 20; seed++) {
+      const a = seededMatrix(seed, seed % 2 === 0);
+      const b = seededMatrix(seed + 100, seed % 3 === 0);
+      const out = new Float32Array(16);
+      expect(multiplyMatricesInto(out, a, b)).toBe(out);
+      expect(out).toEqual(multiplyMatrices(a, b));
+    }
+  });
+
+  test('writes into a view of a larger buffer without touching its neighbours', () => {
+    const big = new Float32Array(32).fill(-7);
+    const view = big.subarray(16, 32);
+    const a = seededMatrix(3, false);
+    const b = seededMatrix(4, false);
+    multiplyMatricesInto(view, a, b);
+    expect(view).toEqual(multiplyMatrices(a, b));
+    expect([...big.subarray(0, 16)].every((value) => value === -7)).toBe(true);
+  });
+});
 
 describe('MeshRenderer primitive draw contract', () => {
   beforeEach(() => {
@@ -124,6 +156,26 @@ describe('MeshRenderer primitive draw contract', () => {
     const materialWrites = [device.queue.writeBuffer.mock.calls[1][2], device.queue.writeBuffer.mock.calls[3][2]];
     expect([...materialWrites[0].subarray(0, 4)]).toEqual([1, 0, 0, 1]);
     expect([...materialWrites[1].subarray(0, 4)]).toEqual([0, 1, 0, 1]);
+  });
+
+  test('uploads a primitive material once, and again only after its bytes change', () => {
+    const drawable = {
+      kind: 'mesh',
+      primitives: [{ buffers: buffers('m'), texture: null, indexCount: 3, material: { baseColor: [1, 0, 0, 1] } }],
+    };
+    const { renderer, device, frame } = harness();
+    const materialBuffer = () => renderer.drawableStates.get(drawable).primitiveStates[0].materialBuffer;
+    const materialWrites = () => device.queue.writeBuffer.mock.calls.filter((call) => call[0] === materialBuffer());
+
+    for (let i = 0; i < 5; i++) renderer.record(frame, drawable);
+    expect(materialWrites()).toHaveLength(1);
+
+    drawable.primitives[0].material.baseColor[0] = 0; // in-place edit, same array identity
+    renderer.record(frame, drawable);
+    renderer.record(frame, drawable);
+    const writes = materialWrites();
+    expect(writes).toHaveLength(2);
+    expect([...writes[1][2].subarray(0, 4)]).toEqual([0, 0, 0, 1]);
   });
 
   test('releases shared primitive resources and owned uniforms exactly once', () => {

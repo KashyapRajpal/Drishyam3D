@@ -2,6 +2,9 @@ const INVALID_INDEX : u32 = 0xffffffffu;
 const FRAME_FLAG_HAS_TLAS : u32 = 1u;
 const TRIANGLE_EPSILON : f32 = 1e-8;
 const INFINITY_DISTANCE : f32 = 1e30;
+// Matches raytrace.wgsl. The BLAS/TLAS builders reject trees deeper than 63 levels, and this
+// push-both traversal never holds more than maxDepth + 1 <= 64 pending entries, so overflow is
+// unreachable for accepted scenes.
 const STACK_CAPACITY : u32 = 64u;
 
 struct Vertex {
@@ -143,8 +146,10 @@ fn intersectBlasAny(ray : Ray, root : u32, tMin : f32, tMax : f32) -> bool {
                 }
             }
         } else {
+            // Overflow truncates traversal like raytrace.wgsl does, so the unvisited subtree is
+            // treated as unoccluded (lit). Reporting occlusion here would paint false shadows.
             if (stackSize + 2u > STACK_CAPACITY) {
-                return true;
+                return false;
             }
             stack[stackSize] = node.leftFirst;
             stack[stackSize + 1u] = node.leftFirst + 1u;
@@ -185,8 +190,9 @@ fn sceneOccluded(ray : Ray, tMin : f32, tMax : f32) -> bool {
                 }
             }
         } else {
+            // Same policy as intersectBlasAny: truncated traversal is treated as unoccluded.
             if (stackSize + 2u > STACK_CAPACITY) {
-                return true;
+                return false;
             }
             stack[stackSize] = node.leftFirst;
             stack[stackSize + 1u] = node.leftFirst + 1u;

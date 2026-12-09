@@ -71,6 +71,27 @@ function meshBuffers(name) {
   };
 }
 
+function triangleRayScene() {
+  return prepareRayScene({
+    geometries: [{
+      id: 0,
+      revision: 0,
+      positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+      normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+      indices: new Uint16Array([0, 1, 2]),
+    }],
+    instances: [{ id: 0, geometryIndex: 0, materialIndex: 0, worldMatrix: createIdentityMatrix() }],
+    materials: [{ baseColor: [1, 1, 1, 1] }],
+    lights: [],
+    environment: { color: [0, 0, 0] },
+  });
+}
+
+/** Every write the queue received for one buffer, in order. */
+function writesTo(device, buffer) {
+  return device.queue.writeBuffer.mock.calls.filter((call) => call[0] === buffer);
+}
+
 describe('hybrid G-buffer resources', () => {
   beforeEach(() => {
     global.GPUTextureUsage = { RENDER_ATTACHMENT: 1, TEXTURE_BINDING: 2, COPY_DST: 4, STORAGE_BINDING: 8 };
@@ -208,6 +229,16 @@ describe('HybridShadowRenderer G-buffer foundation', () => {
     expect(() => renderer.setLight({ intensity: -1 })).toThrow(/intensity/);
   });
 
+  test('keeps the hybrid default light values, with no position field', () => {
+    const { device } = deviceHarness();
+    const renderer = new HybridShadowRenderer(device, 'bgra8unorm');
+    expect(renderer.light).toEqual({
+      type: 'directional', direction: [-0.5, -1, -0.3], color: [1, 1, 1], intensity: 1, ambient: 0.2, exposure: 1,
+    });
+    expect('position' in renderer.light).toBe(false);
+    expect(() => renderer.setLight({ type: 'point' })).toThrow(/point light vector/);
+  });
+
   test('records G-buffer, any-hit shadow, and composite passes while retaining BLASes across transforms', () => {
     const { device } = deviceHarness();
     const orderedPasses = [];
@@ -227,19 +258,7 @@ describe('HybridShadowRenderer G-buffer foundation', () => {
         return computePass;
       }),
     };
-    const scene = prepareRayScene({
-      geometries: [{
-        id: 0,
-        revision: 0,
-        positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
-        normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
-        indices: new Uint16Array([0, 1, 2]),
-      }],
-      instances: [{ id: 0, geometryIndex: 0, materialIndex: 0, worldMatrix: createIdentityMatrix() }],
-      materials: [{ baseColor: [1, 1, 1, 1] }],
-      lights: [],
-      environment: { color: [0, 0, 0] },
-    });
+    const scene = triangleRayScene();
     const drawable = {
       kind: 'mesh',
       vertexCount: 3,
@@ -284,5 +303,144 @@ describe('HybridShadowRenderer G-buffer foundation', () => {
     expect(orderedPasses).toEqual([
       'Hybrid G-buffer pass', 'Hybrid any-hit shadow pass', 'Hybrid composite pass',
     ]);
+  });
+});
+
+describe('HybridShadowRenderer per-frame uploads', () => {
+  beforeEach(() => {
+    global.GPUTextureUsage = { RENDER_ATTACHMENT: 1, TEXTURE_BINDING: 2, COPY_DST: 4, STORAGE_BINDING: 8 };
+    global.GPUBufferUsage = { UNIFORM: 1, COPY_DST: 2, STORAGE: 4 };
+    global.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+  });
+
+  function setup() {
+    const { device } = deviceHarness();
+    const drawable = {
+      kind: 'mesh',
+      vertexCount: 3,
+      primitives: [{
+        buffers: meshBuffers('upload'), texture: null, indexCount: 3, indexFormat: 'uint16',
+        material: { baseColor: [1, 0, 0, 1] }, worldMatrix: createIdentityMatrix(),
+      }],
+    };
+    const renderer = new HybridShadowRenderer(device, 'bgra8unorm');
+    renderer.setShaders('gbuffer shader', 'composite shader');
+    const frame = (modelViewMatrix = createIdentityMatrix()) => ({
+      device,
+      encoder: { beginRenderPass: jest.fn(() => passHarness()) },
+      targetView: 'target',
+      viewMatrix: createIdentityMatrix(),
+      projectionMatrix: createIdentityMatrix(),
+      width: 20,
+      height: 10,
+      sceneState: { modelViewMatrix },
+    });
+    return { device, drawable, renderer, frame };
+  }
+
+  test('uploads a primitive material once across frames, and again after its bytes change', () => {
+    const { device, drawable, renderer, frame } = setup();
+    for (let i = 0; i < 4; i++) renderer.record(frame(), drawable);
+    const materialBuffer = renderer.drawableStates.get(drawable).primitives[0].materialBuffer;
+    expect(writesTo(device, materialBuffer)).toHaveLength(1);
+
+    drawable.primitives[0].material.baseColor[2] = 0.5; // in-place edit, same array identity
+    renderer.record(frame(), drawable);
+    renderer.record(frame(), drawable);
+    const writes = writesTo(device, materialBuffer);
+    expect(writes).toHaveLength(2);
+    expect([...writes[1][2].subarray(0, 4)]).toEqual([1, 0, 0.5, 1]);
+  });
+
+  test('recomputes the cached primitive inverse only when the model matrix changes', () => {
+    const { device, drawable, renderer, frame } = setup();
+    renderer.record(frame(), drawable);
+    const primitive = renderer.drawableStates.get(drawable).primitives[0];
+    const first = primitive.inverse;
+    renderer.record(frame(), drawable);
+    expect(primitive.inverse).toBe(first);
+
+    const moved = createIdentityMatrix();
+    moved[12] = 2;
+    renderer.record(frame(moved), drawable);
+    expect(primitive.inverse).not.toBe(first);
+    expect(primitive.inverse[12]).toBeCloseTo(-2);
+    const frameWrites = writesTo(device, primitive.frameBuffer);
+    const latest = frameWrites[frameWrites.length - 1][2];
+    expect(latest[32 + 12]).toBeCloseTo(2); // model
+    expect(latest[48 + 12]).toBeCloseTo(-2); // inverse model
+  });
+
+  test('a singular model still throws, and the cache recovers on the next valid model', () => {
+    const { drawable, renderer, frame } = setup();
+    renderer.record(frame(), drawable);
+    const primitive = renderer.drawableStates.get(drawable).primitives[0];
+    expect(() => renderer.record(frame(new Float32Array(16)), drawable)).toThrow(/singular/);
+    renderer.record(frame(), drawable);
+    expect(primitive.inverse[0]).toBeCloseTo(1);
+  });
+
+  test('rewrites the light uniform after setLight, and skips it while the light is unchanged', () => {
+    const { device, drawable, renderer, frame } = setup();
+    renderer.record(frame(), drawable);
+    renderer.record(frame(), drawable);
+    expect(writesTo(device, renderer.lightBuffer)).toHaveLength(1);
+
+    renderer.setLight({ intensity: 3 });
+    renderer.record(frame(), drawable);
+    const writes = writesTo(device, renderer.lightBuffer);
+    expect(writes).toHaveLength(2);
+    expect(writes[1][2][7]).toBe(3);
+
+    renderer.setLight({ intensity: 3 }); // same values again
+    renderer.record(frame(), drawable);
+    expect(writesTo(device, renderer.lightBuffer)).toHaveLength(2);
+  });
+
+  test('rewrites the shadow uniforms after setLight, and skips them while unchanged', () => {
+    const { device } = deviceHarness();
+    const computePass = {
+      setPipeline: jest.fn(), setBindGroup: jest.fn(), dispatchWorkgroups: jest.fn(), end: jest.fn(),
+    };
+    const drawable = {
+      kind: 'mesh',
+      vertexCount: 3,
+      primitives: [{
+        buffers: meshBuffers('shadow-upload'), texture: null, indexCount: 3, indexFormat: 'uint16',
+        material: { baseColor: [1, 1, 1, 1] }, worldMatrix: createIdentityMatrix(),
+      }],
+      rayTracing: { preparedRayScene: triangleRayScene(), geometryRevision: 0, instanceRevision: 0 },
+    };
+    const renderer = new HybridShadowRenderer(device, 'bgra8unorm');
+    renderer.setShaders('gbuffer shader', 'composite shader');
+    renderer.setShadowShader('shadow shader');
+    const frame = {
+      device,
+      encoder: {
+        beginRenderPass: jest.fn(() => passHarness()),
+        beginComputePass: jest.fn(() => computePass),
+      },
+      targetView: 'target',
+      viewMatrix: createIdentityMatrix(),
+      projectionMatrix: createIdentityMatrix(),
+      width: 16,
+      height: 8,
+      sceneState: { modelViewMatrix: createIdentityMatrix() },
+    };
+    renderer.record(frame, drawable);
+    renderer.record(frame, drawable);
+    const writes = writesTo(device, renderer.shadowUniformBuffer);
+    expect(writes).toHaveLength(1);
+    expect(new Uint32Array(writes[0][2].buffer).slice(8, 11)).toEqual(new Uint32Array([16, 8, 1]));
+
+    renderer.setLight({ type: 'point', position: [1, 2, 3] });
+    renderer.record(frame, drawable);
+    const next = writesTo(device, renderer.shadowUniformBuffer);
+    expect(next).toHaveLength(2);
+    expect([...next[1][2].subarray(0, 4)]).toEqual([1, 2, 3, 1]);
+
+    renderer.setLight({ type: 'point', position: [1, 2, 3] });
+    renderer.record(frame, drawable);
+    expect(writesTo(device, renderer.shadowUniformBuffer)).toHaveLength(2);
   });
 });

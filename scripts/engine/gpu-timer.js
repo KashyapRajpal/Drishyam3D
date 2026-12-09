@@ -59,6 +59,7 @@ export class GpuTimer {
         this._lastFrameAt = null;
         this._slots = [];     // { buffer, busy, names }
         this._armed = null;   // slot awaiting its post-submit map
+        this._passWrites = []; // one reusable timestampWrites descriptor per span index
         this.skippedFrames = 0;
 
         if (this.enabled) {
@@ -68,6 +69,11 @@ export class GpuTimer {
                 size,
                 usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
             });
+            this._passWrites = Array.from({ length: maxSpans }, (_, i) => ({
+                querySet: this.querySet,
+                beginningOfPassWriteIndex: i * 2,
+                endOfPassWriteIndex: i * 2 + 1,
+            }));
             for (let i = 0; i < SLOT_COUNT; i++) {
                 this._slots.push({
                     buffer: device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
@@ -80,7 +86,7 @@ export class GpuTimer {
 
     /** Reset this frame's span assignments. Call at the top of each frame. */
     beginFrame() {
-        this._spanNames = [];
+        this._spanNames.length = 0;
         // Track frame cadence so the freshness window can scale with it.
         const t = this._now();
         if (this._lastFrameAt != null) {
@@ -105,13 +111,8 @@ export class GpuTimer {
      */
     span(name) {
         if (!this.enabled || this._spanNames.length >= this.maxSpans) return null;
-        const i = this._spanNames.length;
         this._spanNames.push(name);
-        return {
-            querySet: this.querySet,
-            beginningOfPassWriteIndex: i * 2,
-            endOfPassWriteIndex: i * 2 + 1,
-        };
+        return this._passWrites[this._spanNames.length - 1];
     }
 
     /**
@@ -130,8 +131,9 @@ export class GpuTimer {
         encoder.resolveQuerySet(this.querySet, 0, n * 2, this.resolveBuffer, 0);
         encoder.copyBufferToBuffer(this.resolveBuffer, 0, slot.buffer, 0, n * 2 * 8);
         // Names travel with the slot, so a later frame's span order can't be
-        // applied to this frame's timings.
-        slot.names = this._spanNames.slice();
+        // applied to this frame's timings. The slot is free, so its array is reused.
+        slot.names.length = 0;
+        for (const name of this._spanNames) slot.names.push(name);
         slot.busy = true;
         this._armed = slot;
     }
@@ -145,15 +147,16 @@ export class GpuTimer {
         slot.buffer.mapAsync(GPUMapMode.READ).then(() => {
             // Timestamps are u64 nanoseconds — read unsigned so large values
             // aren't misread as negative, and compare before subtracting to
-            // avoid unsigned wrap.
-            const ticks = new BigUint64Array(slot.buffer.getMappedRange().slice(0));
-            slot.buffer.unmap();
+            // avoid unsigned wrap. The loop reads the mapped range in place and
+            // copies out plain numbers, so it finishes before unmap.
+            const ticks = new BigUint64Array(slot.buffer.getMappedRange());
             const at = this._now();
             for (let i = 0; i < slot.names.length; i++) {
                 const begin = ticks[i * 2];
                 const end = ticks[i * 2 + 1];
-                if (end >= begin) this._samples[slot.names[i]] = { ms: Number(end - begin) / 1e6, at };
+                if (end >= begin) this._setSample(slot.names[i], Number(end - begin) / 1e6, at);
             }
+            slot.buffer.unmap();
         }).catch(() => {
             /* mapping race / device lost — drop this sample, keep the slot usable */
         }).then(() => {
@@ -161,8 +164,21 @@ export class GpuTimer {
         });
     }
 
+    /** Updates a span's latest reading in place, so steady-state readbacks allocate nothing. */
+    _setSample(name, ms, at) {
+        const sample = this._samples[name];
+        if (sample) {
+            sample.ms = ms;
+            sample.at = at;
+        } else {
+            this._samples[name] = { ms, at };
+        }
+    }
+
     /**
      * Fresh durations in ms, keyed by span name (e.g. `{ sort, render }`).
+     * Returns a new object on each call, so a caller that spreads or keeps it
+     * never sees it change underneath.
      * Readings older than the stale window are omitted rather than served as
      * current, so an absent key means "no recent measurement", never "zero".
      */

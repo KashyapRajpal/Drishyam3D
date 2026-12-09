@@ -278,3 +278,21 @@ describe('ray tracing coordinator', () => {
     coordinator.destroy();
   });
 });
+
+describe('ray tracing coordinator lazy glTF ray scene', () => {
+  test('setSceneAsset does not build a lazy sidecar scene until a ray mode reads it', async () => {
+    const build = jest.fn(() => ({ name: 'built' }));
+    const sidecar = { available: true, asset: {}, get preparedRayScene() { return build(); } };
+    const coordinator = createRayTracingCoordinator({ cpuCanvas: { getContext: jest.fn() }, cpuFactory: jest.fn() });
+    const retained = await coordinator.setSceneAsset({ rayTracing: sidecar });
+    expect(build).not.toHaveBeenCalled();
+    expect(retained.preparedRayScene).toEqual({ name: 'built' });
+    expect(retained.preparedRayScene).toEqual({ name: 'built' });
+    expect(build).toHaveBeenCalledTimes(1);
+  });
+
+  test('a sidecar without a scene still throws when read', async () => {
+    const coordinator = createRayTracingCoordinator({ cpuCanvas: { getContext: jest.fn() }, cpuFactory: jest.fn() });
+    await expect(coordinator.setSceneAsset({ rayTracing: {} })).rejects.toThrow('prepared RayScene');
+  });
+});

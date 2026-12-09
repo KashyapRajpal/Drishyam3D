@@ -1,3 +1,5 @@
+import { DEFAULT_SAMPLE_CAP, clampSampleCap } from '../core/sample-budget.js';
+
 export function createCpuRayController({ workerFactory, presentTile, onStats, onError } = {}) {
     if (typeof workerFactory !== 'function') throw new Error('CPU ray controller requires workerFactory.');
     if (typeof presentTile !== 'function') throw new Error('CPU ray controller requires presentTile.');
@@ -11,6 +13,9 @@ export function createCpuRayController({ workerFactory, presentTile, onStats, on
     let passIndex = 0;
     let renderRequest = null;
     let retained = null;
+    let maxSamples = DEFAULT_SAMPLE_CAP;
+    // True when the last pass ended at maxSamples and no pass is queued or in flight.
+    let cappedIdle = false;
     let stats = {
         backend: 'cpu', renderMode: 'raytrace-cpu', spp: 0,
         raysPerSecond: 0, frameMs: 0, rays: 0,
@@ -27,7 +32,8 @@ export function createCpuRayController({ workerFactory, presentTile, onStats, on
 
     function requestPass() {
         if (!ready || !running || !renderRequest || destroyed) return;
-        post({ type: 'render', generation, passIndex, ...renderRequest });
+        cappedIdle = false;
+        post({ type: 'render', generation, passIndex, ...renderRequest, maxSamples });
     }
 
     worker.onmessage = (event) => {
@@ -48,7 +54,8 @@ export function createCpuRayController({ workerFactory, presentTile, onStats, on
             };
             passIndex += 1;
             onStats?.({ ...stats });
-            requestPass();
+            if (message.spp < maxSamples) requestPass();
+            else cappedIdle = true;
         } else if (message.type === 'error') {
             const error = new Error(message.message || 'CPU ray worker failed.');
             if (message.stack) error.stack = message.stack;
@@ -65,6 +72,8 @@ export function createCpuRayController({ workerFactory, presentTile, onStats, on
         ready = false;
         passIndex = 0;
         stats = { ...stats, spp: 0, raysPerSecond: 0, frameMs: 0, rays: 0 };
+        maxSamples = clampSampleCap(settings.maxSamples);
+        cappedIdle = false;
         retained = { preparedScene, acceleration, settings: { ...settings } };
         if (oldGeneration > 0) post({ type: 'cancel', generation: oldGeneration });
         post({ type: 'init', generation, ...retained });
@@ -113,7 +122,15 @@ export function createCpuRayController({ workerFactory, presentTile, onStats, on
             // A cancelled partial pass cannot share a uniform SPP count; restart cleanly.
             initialize(retained.preparedScene, retained.acceleration, retained.settings);
         },
-        getStats: () => ({ ...stats }),
+        setSampleCap(cap) {
+            const next = clampSampleCap(cap);
+            const raised = next > maxSamples;
+            maxSamples = next;
+            if (retained) retained.settings = { ...retained.settings, maxSamples: next };
+            // Lowering takes effect at the next pass boundary; raising restarts an idle, capped controller.
+            if (raised && cappedIdle && running && stats.spp < next) requestPass();
+        },
+        getStats: () => ({ ...stats, sppCap: maxSamples }),
         getGeneration: () => generation,
         destroy() {
             if (destroyed) return;

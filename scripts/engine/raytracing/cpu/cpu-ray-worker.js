@@ -1,5 +1,6 @@
 import { generateCameraRay } from '../core/camera-rays.js';
 import { createRng, nextFloat, pixelSampleSeed } from '../core/random.js';
+import { clampSampleCap, samplesThisFrame } from '../core/sample-budget.js';
 import { linearRgbToRgba8, traceSample } from './path-integrator.js';
 
 let generation = -1;
@@ -43,10 +44,16 @@ async function renderPass(message) {
         resetAccumulation(width, height);
     }
 
+    const samplesPerFrame = Math.max(1, settings.samplesPerFrame | 0);
+    const passSamples = samplesThisFrame(spp, samplesPerFrame, clampSampleCap(message.maxSamples));
+    if (passSamples === 0) {
+        post({ type: 'pass-complete', generation, spp, elapsedMs: 0, rays: 0 });
+        return;
+    }
+
     const token = ++renderToken;
     const started = now();
-    const samplesPerFrame = Math.max(1, settings.samplesPerFrame | 0);
-    const nextSpp = spp + samplesPerFrame;
+    const nextSpp = spp + passSamples;
     const rayCounter = { count: 0 };
     const isCancelled = () => destroyed || token !== renderToken || message.generation !== generation;
 
@@ -62,7 +69,7 @@ async function renderPass(message) {
                     const x = tileX + localX;
                     const pixelIndex = y * width + x;
                     const accumulationOffset = pixelIndex * 3;
-                    for (let batchSample = 0; batchSample < samplesPerFrame; batchSample += 1) {
+                    for (let batchSample = 0; batchSample < passSamples; batchSample += 1) {
                         const sampleIndex = spp + batchSample;
                         const rng = createRng(pixelSampleSeed(
                             settings.seed ?? 0x12345678, x, y, sampleIndex,

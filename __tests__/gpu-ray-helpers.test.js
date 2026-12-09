@@ -17,6 +17,7 @@ import {
   destroyGpuRayFrameResources,
   destroyGpuRaySceneResources,
   getAccumulationPair,
+  isNonFiniteFloat32,
   recordAccumulationClear,
   resizeAccumulationTargets,
   uploadGpuRayTlasAndInstances,
@@ -119,13 +120,17 @@ describe('GPU ray resource helpers', () => {
     expect(resources.diagnosticsBuffer.desc.usage & GPUBufferUsage.STORAGE).toBeTruthy();
     expect(resources.diagnosticsBuffer.desc.usage & GPUBufferUsage.COPY_SRC).toBeTruthy();
     expect(resources.diagnosticsReadbackBuffer.desc.usage).toBe(GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ);
-    clearGpuRayDiagnostics(device, resources);
-    expect(device.queue.writeBuffer).toHaveBeenCalledWith(resources.diagnosticsBuffer, 0, expect.any(Uint32Array));
+    expect(resources.diagnosticsBuffer.desc.usage & GPUBufferUsage.COPY_DST).toBeTruthy();
+    const encoder = { clearBuffer: jest.fn() };
+    clearGpuRayDiagnostics(encoder, resources);
+    expect(encoder.clearBuffer).toHaveBeenCalledWith(resources.diagnosticsBuffer, 0, 16);
+    expect(device.queue.writeBuffer).not.toHaveBeenCalled();
   });
 
   test('ping-pongs, records a two-target clear, and replaces textures only on resize', () => {
     const device = mockDevice();
     const first = createAccumulationTargets(device, 320, 200);
+    expect(ACCUMULATION_FORMAT).toBe('rgba32float');
     expect(first.textures[0].desc).toMatchObject({ size: [320, 200, 1], format: ACCUMULATION_FORMAT });
     expect(first.textures[0].desc.usage & GPUTextureUsage.STORAGE_BINDING).toBeTruthy();
     expect(first.textures[0].desc.usage & GPUTextureUsage.COPY_SRC).toBeTruthy();
@@ -183,3 +188,65 @@ describe('GPU ray resource helpers', () => {
       .forEach((resource) => expect(resource.destroy).toHaveBeenCalledTimes(1));
   });
 });
+
+describe('non-finite bit test', () => {
+  test.each([
+    ['NaN', Number.NaN, true],
+    ['+Infinity', Number.POSITIVE_INFINITY, true],
+    ['-Infinity', Number.NEGATIVE_INFINITY, true],
+    ['value above f32 max rounds to Infinity', 1e39, true],
+    ['largest finite f32', 3.4028234663852886e38, false],
+    ['zero', 0, false],
+    ['negative zero', -0, false],
+    ['smallest positive denormal', 2 ** -149, false],
+    ['largest denormal', 2 ** -126 - 2 ** -149, false],
+    ['smallest positive normal', 2 ** -126, false],
+  ])('%s', (_label, value, expected) => {
+    expect(isNonFiniteFloat32(value)).toBe(expected);
+  });
+});
+
+describe('running-average accumulation precision', () => {
+  const FRAMES = 20000;
+  const TRUE_MEAN = 4.01;
+  const f16Scratch = new Float16Array(1);
+  // Round-to-nearest-even into IEEE binary16, the rounding an rgba16float store applies.
+  const toF16 = (value) => {
+    f16Scratch[0] = value;
+    return f16Scratch[0];
+  };
+  const toF32 = (value) => Math.fround(value);
+
+  // Mirrors cs_raytrace for one pixel with one sample per frame: f32 arithmetic in the shader,
+  // then rounding to the accumulation storage format on every write.
+  function runningAverage(quantise, sampleAt, frames) {
+    let stored = 0;
+    let lastChangeSample = 0;
+    for (let index = 0; index < frames; index += 1) {
+      const sampleCount = index + 1;
+      const sample = sampleAt(index);
+      const average = index === 0
+        ? sample
+        : toF32(toF32(toF32(stored * index) + sample) / sampleCount);
+      const next = quantise(average);
+      if (index === 0 || next !== stored) lastChangeSample = sampleCount;
+      stored = next;
+    }
+    return { stored, lastChangeSample };
+  }
+
+  const alternating = (index) => (index % 2 ? 4.02 : 4.0);
+
+  test('an f16 running average freezes once per-sample updates fall below half an f16 ulp', () => {
+    const stalled = runningAverage(toF16, alternating, FRAMES);
+    expect(stalled.lastChangeSample).toBeLessThanOrEqual(10);
+    expect(Math.abs(stalled.stored - TRUE_MEAN)).toBeGreaterThan(1e-3);
+  });
+
+  test('an f32 running average keeps tracking the mean over the same sample count', () => {
+    const tracked = runningAverage(toF32, alternating, FRAMES);
+    expect(tracked.lastChangeSample).toBeGreaterThan(FRAMES / 2);
+    expect(Math.abs(tracked.stored - TRUE_MEAN)).toBeLessThan(1e-3);
+  });
+});
+

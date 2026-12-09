@@ -4,7 +4,7 @@
  * @license MIT
  */
 import { Renderer } from './renderer.js';
-import { createIdentityMatrix, multiplyMatrices } from '../matrix.js';
+import { createIdentityMatrix } from '../matrix.js';
 import {
     MATRIX_UNIFORM_SIZE,
     MATERIAL_UNIFORM_SIZE,
@@ -17,7 +17,60 @@ import {
 
 const LEGACY_UNTEXTURED_COLOR = Object.freeze([0.5, 0.5, 1, 1]);
 const WHITE = Object.freeze([1, 1, 1, 1]);
+const IDENTITY_MATRIX = createIdentityMatrix();
 const legacyPrimitiveLists = new WeakMap();
+
+/**
+ * `out = a * b` for column-major 4x4 matrices, written in place. Same operations
+ * in the same order as matrix.js multiplyMatrices, so the result is bit-identical
+ * to it. `out` must not alias `a` or `b`. Shared with the hybrid renderer.
+ */
+export function multiplyMatricesInto(out, a, b) {
+    const a00 = a[0], a01 = a[1], a02 = a[2], a03 = a[3];
+    const a10 = a[4], a11 = a[5], a12 = a[6], a13 = a[7];
+    const a20 = a[8], a21 = a[9], a22 = a[10], a23 = a[11];
+    const a30 = a[12], a31 = a[13], a32 = a[14], a33 = a[15];
+    for (let c = 0; c < 16; c += 4) {
+        const b0 = b[c], b1 = b[c + 1], b2 = b[c + 2], b3 = b[c + 3];
+        out[c] = b0 * a00 + b1 * a10 + b2 * a20 + b3 * a30;
+        out[c + 1] = b0 * a01 + b1 * a11 + b2 * a21 + b3 * a31;
+        out[c + 2] = b0 * a02 + b1 * a12 + b2 * a22 + b3 * a32;
+        out[c + 3] = b0 * a03 + b1 * a13 + b2 * a23 + b3 * a33;
+    }
+    return out;
+}
+
+/** True when two equal-length arrays hold identical bits (Uint32 views). */
+export function sameWords(a, b) {
+    for (let i = 0; i < a.length; i += 1) {
+        if (a[i] !== b[i]) return false;
+    }
+    return true;
+}
+
+/**
+ * CPU copy of one uniform block. `data` is what gets uploaded, `words` is the
+ * same bytes as u32 for exact compares and integer fields, and `uploaded` holds
+ * the bytes last sent to the queue, so flushUniformMirror can skip unchanged data.
+ */
+export function createUniformMirror(buffer, byteSize) {
+    const data = new Float32Array(byteSize / 4);
+    return {
+        buffer,
+        data,
+        words: new Uint32Array(data.buffer),
+        uploaded: new Uint32Array(byteSize / 4),
+        written: false,
+    };
+}
+
+/** Uploads the mirror only when its bytes differ from the last upload. */
+export function flushUniformMirror(queue, mirror) {
+    if (mirror.written && sameWords(mirror.words, mirror.uploaded)) return;
+    mirror.uploaded.set(mirror.words);
+    mirror.written = true;
+    queue.writeBuffer(mirror.buffer, 0, mirror.data);
+}
 
 /**
  * Adapts old `{buffers, texture, vertexCount}` meshes without mutating them.
@@ -96,14 +149,22 @@ export class MeshRenderer extends Renderer {
             drawable,
             primitives,
             released: false,
-            primitiveStates: primitives.map(() => ({
-                matrixBuffer: createUniformBuffer(this.device, MATRIX_UNIFORM_SIZE),
-                materialBuffer: createUniformBuffer(this.device, MATERIAL_UNIFORM_SIZE),
-                matrixData: new Float32Array(32),
-                materialData: new Float32Array(8),
-                bindGroup: null,
-                boundTexture: null,
-            })),
+            primitiveStates: primitives.map(() => {
+                const matrixBuffer = createUniformBuffer(this.device, MATRIX_UNIFORM_SIZE);
+                const materialBuffer = createUniformBuffer(this.device, MATERIAL_UNIFORM_SIZE);
+                const matrixData = new Float32Array(32);
+                return {
+                    matrixBuffer,
+                    materialBuffer,
+                    matrixData,
+                    // Views into matrixData, so the multiplies write straight into the upload.
+                    modelViewMatrix: matrixData.subarray(16, 32),
+                    effectiveWorld: new Float32Array(16),
+                    material: createUniformMirror(materialBuffer, MATERIAL_UNIFORM_SIZE),
+                    bindGroup: null,
+                    boundTexture: null,
+                };
+            }),
         };
         this.drawableStates.set(drawable, state);
         this.liveStates.add(state);
@@ -141,20 +202,20 @@ export class MeshRenderer extends Renderer {
     }
 
     _updatePrimitiveState(frame, primitive, primitiveState) {
-        const userModel = frame.sceneState.modelViewMatrix || createIdentityMatrix();
-        const instanceWorld = primitive.worldMatrix || createIdentityMatrix();
-        const effectiveWorld = multiplyMatrices(userModel, instanceWorld);
-        const modelViewMatrix = multiplyMatrices(frame.viewMatrix, effectiveWorld);
+        const userModel = frame.sceneState.modelViewMatrix || IDENTITY_MATRIX;
+        const instanceWorld = primitive.worldMatrix || IDENTITY_MATRIX;
+        multiplyMatricesInto(primitiveState.effectiveWorld, userModel, instanceWorld);
+        multiplyMatricesInto(primitiveState.modelViewMatrix, frame.viewMatrix, primitiveState.effectiveWorld);
         primitiveState.matrixData.set(frame.projectionMatrix, 0);
-        primitiveState.matrixData.set(modelViewMatrix, 16);
         frame.device.queue.writeBuffer(primitiveState.matrixBuffer, 0, primitiveState.matrixData);
 
         const hasTexture = primitive.texture ? 1 : 0;
         const baseColor = primitive.material?.baseColor || (hasTexture ? WHITE : LEGACY_UNTEXTURED_COLOR);
-        primitiveState.materialData.fill(0);
-        primitiveState.materialData.set(baseColor, 0);
-        new Uint32Array(primitiveState.materialData.buffer)[4] = hasTexture;
-        frame.device.queue.writeBuffer(primitiveState.materialBuffer, 0, primitiveState.materialData);
+        const material = primitiveState.material;
+        material.data.fill(0);
+        material.data.set(baseColor, 0);
+        material.words[4] = hasTexture;
+        flushUniformMirror(frame.device.queue, material);
 
         const texture = primitive.texture || this.defaultTexture;
         if (!primitiveState.bindGroup || primitiveState.boundTexture !== texture) {
