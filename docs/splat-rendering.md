@@ -333,7 +333,7 @@ Each key is 32 bits: `[ tile id | depth bits ]`.
 
 ### Key-list capacity
 
-- The initial capacity is `initialCapacity(count)`: `max(count × 8, 64 Ki)`, aligned to
+- The initial capacity is `initialCapacity(count)`: `max(count × INITIAL_ENTRIES_PER_SPLAT, 64 Ki)` (4 per splat), aligned to
   `LIST_BLOCK` (4096) and clamped to `maxCapacity`. The clamp is what one storage binding holds
   (8 bytes per slot per binding, 16 bytes per slot in all). The measurements behind the
   multiplier are in the comment on `INITIAL_ENTRIES_PER_SPLAT`.

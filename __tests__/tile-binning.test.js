@@ -241,15 +241,18 @@ describe('key-list capacity', () => {
     expect(grownCapacity(1 << 20, 1e9, maxBinding)).toBe(maxCapacity(maxBinding));
   });
 
-  // Duplicated-list lengths measured on the cluster-fly ladder (see the WHY comment
-  // on INITIAL_ENTRIES_PER_SPLAT). Each must fit its initial list with no regrow.
+  // Duplicated-list lengths measured on the cluster-fly ladder and on the current
+  // exact footprint (see the WHY comment on INITIAL_ENTRIES_PER_SPLAT). Each must
+  // fit its initial list with no regrow.
   const measured = [
     { scene: 'fly S', splats: 25_600, entries: 73_000 },
     { scene: 'plant', splats: 85_000, entries: 92_000 },
     { scene: 'fly M', splats: 146_000, entries: 290_000 },
     { scene: 'fly L', splats: 302_000, entries: 518_000 },
-    // Upper end of the measured range (~7 entries/splat at a large viewport).
-    { scene: 'dense 7x', splats: 302_000, entries: 7 * 302_000 },
+    // Current renderer, 85k capture, worst pose (rot (0.4, 0.8) at zoom 2): 1.346 entries/splat.
+    { scene: 'capture 1.346x', splats: 85_000, entries: Math.round(1.346 * 85_000) },
+    // Current renderer, 1M cloud, close zoom 2: 1.33 entries/splat.
+    { scene: 'cloud 1M 1.33x', splats: 1_000_000, entries: Math.round(1.33 * 1_000_000) },
   ];
 
   test.each(measured)('$scene ($splats splats, $entries entries) fits without regrowth', ({ splats, entries }) => {
@@ -261,6 +264,10 @@ describe('key-list capacity', () => {
   test('the per-splat multiplier clears the worst measured ratio under the 90% grow threshold', () => {
     const worst = Math.max(...measured.map((m) => m.entries / m.splats));
     expect(INITIAL_ENTRIES_PER_SPLAT * 0.9).toBeGreaterThan(worst);
+  });
+
+  test('a 1M cloud starts at INITIAL_ENTRIES_PER_SPLAT entries per splat', () => {
+    expect(initialCapacity(1_000_000, maxBinding)).toBe(Math.ceil(1_000_000 * INITIAL_ENTRIES_PER_SPLAT / LIST_BLOCK) * LIST_BLOCK);
   });
 
   test('the initial capacity never exceeds maxCapacity, for any splat count or binding size', () => {
