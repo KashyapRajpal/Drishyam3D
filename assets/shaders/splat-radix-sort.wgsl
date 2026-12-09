@@ -1,8 +1,7 @@
 // GPU depth sort for Gaussian splats (4 x 8-bit LSD radix sort).
 //
-// Exact alternative to the bitonic sort in splat-sort.wgsl: O(N) work in ~13
-// dispatches instead of O(N log²N) over O(log²N) dispatches, with no
-// power-of-two padding. Mirrors ordering/radix-reference.js, which is unit-tested
+// The depth sort: O(N) work in ~13 dispatches, with no power-of-two padding.
+// Mirrors ordering/radix-reference.js, which is unit-tested
 // in __tests__/radix-sort.test.js — the same JS-first pattern as
 // spatial/frustum.js ↔ splat-cull.wgsl. See docs/splat-radix-sort.md.
 //

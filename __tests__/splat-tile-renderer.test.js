@@ -84,4 +84,88 @@ describe('tile renderer relight params', () => {
     expect(u32[VIEW]).toBe(RELIGHT_VIEW.normals);
     expect(u32[42]).toBe(2);
   });
+
+  test('the relight uniform is cached: stable across frames, rebuilt on change', () => {
+    const relight = require('../scripts/engine/splat-relight.js');
+    const spy = jest.spyOn(relight, 'relightUniform');
+    const device = { queue: { writeBuffer: jest.fn() } };
+    const renderer = new SplatTileRenderer(device, 'bgra8unorm');
+    renderer.sizeRes = { tilesX: 2, tilesY: 2 };
+    renderer.paramsBuffer = {};
+    const frame = { device, viewMatrix: new Float32Array(16), projectionMatrix: new Float32Array(16), width: 32, height: 32 };
+    try {
+      renderer._writeParams(frame, { count: 1, shDegree: 0 });
+      const first = renderer.relightU;
+      spy.mockClear();
+      renderer._writeParams(frame, { count: 1, shDegree: 0 });
+      renderer._writeParams(frame, { count: 1, shDegree: 0 });
+      expect(spy).not.toHaveBeenCalled();
+      expect(renderer.relightU).toBe(first);
+      renderer.setRelight({ enabled: true, amount: 0.5 });
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(renderer.relightU).not.toBe(first);
+      renderer.setDebugMode('normals');
+      expect(renderer.relightU.view).toBe(RELIGHT_VIEW.normals);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+describe('SplatTileRenderer prepare failure is remembered', () => {
+  const { SplatTileRenderer } = require('../scripts/engine/renderers/splat-tile-renderer.js');
+  // 1D dispatch limit: ceil(count / 256) must stay <= 65535 splats-per-group.
+  const TOO_MANY = 65535 * 256 + 1;
+
+  function rendererReady() {
+    const device = { queue: { writeBuffer: jest.fn() }, createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}), createShaderModule: () => ({}), createComputePipeline: () => ({}), createRenderPipeline: () => ({}) };
+    const renderer = new SplatTileRenderer(device, 'bgra8unorm');
+    // Pretend the pipelines exist; nothing here reaches a GPU call.
+    renderer.blitPipeline = {};
+    renderer.pipelines = {};
+    renderer.keySort.pipelines = {};
+    renderer.paramsBuffer = {};
+    return renderer;
+  }
+
+  beforeAll(() => { global.GPUShaderStage = { COMPUTE: 4 }; });
+
+  test('a drawable without shBuffer is prepared once across several frames', () => {
+    const renderer = rendererReady();
+    const prepare = jest.spyOn(renderer, 'prepare');
+    const drawable = { kind: 'splat', count: 10, storageBuffer: {} };
+    for (let i = 0; i < 3; i++) renderer.record({ encoder: {} }, drawable);
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(renderer.drawableRes).toBeNull();
+  });
+
+  test('an oversized drawable warns once, not every frame', () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const renderer = rendererReady();
+      const drawable = { kind: 'splat', count: TOO_MANY, shBuffer: {}, storageBuffer: {} };
+      for (let i = 0; i < 5; i++) renderer.record({ encoder: {} }, drawable);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(renderer.failedDrawable).toBe(drawable);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test('setShaders retries the failed drawable once, then it is remembered again', () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const renderer = rendererReady();
+      const drawable = { kind: 'splat', count: TOO_MANY, shBuffer: {}, storageBuffer: {} };
+      renderer.record({ encoder: {} }, drawable);
+      expect(warn).toHaveBeenCalledTimes(1);
+      renderer.setShaders('blit', 'tile', 'radix');
+      expect(warn).toHaveBeenCalledTimes(2);
+      renderer.record({ encoder: {} }, drawable);
+      renderer.record({ encoder: {} }, drawable);
+      expect(warn).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });

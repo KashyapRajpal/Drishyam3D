@@ -50,4 +50,34 @@ describe('SplatRenderer relight params', () => {
         expect(r.relight.amount).toBe(1);
         expect(r.relight.ambient).toBe(0);
     });
+
+    test('record reuses the cached relight uniform; only setRelight/setDebugMode rebuild it', () => {
+        const relight = require('../scripts/engine/splat-relight.js');
+        const spy = jest.spyOn(relight, 'relightUniform');
+        try {
+            const device = { queue: { writeBuffer: jest.fn() } };
+            const renderer = new SplatRenderer(device, 'bgra8unorm');
+            renderer.renderPipeline = {};
+            renderer.renderParamsBuffer = {};
+            const frame = { device, encoder: {}, viewMatrix: new Float32Array(16), projectionMatrix: new Float32Array(16), width: 8, height: 8 };
+            const drawable = { count: 1, shDegree: 0 };
+
+            const first = renderer.relightU;
+            spy.mockClear();
+            renderer.record(frame, drawable);
+            renderer.record(frame, drawable);
+            expect(spy).not.toHaveBeenCalled();
+            expect(renderer.relightU).toBe(first);
+
+            renderer.setRelight({ enabled: true, amount: 0.5 });
+            expect(spy).toHaveBeenCalledTimes(1);
+            expect(renderer.relightU).not.toBe(first);
+            expect(renderer.relightU.amount).toBe(0.5);
+
+            renderer.setDebugMode('normals');
+            expect(renderer.relightU.view).toBe(RELIGHT_VIEW.normals);
+        } finally {
+            spy.mockRestore();
+        }
+    });
 });

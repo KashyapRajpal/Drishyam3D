@@ -91,7 +91,7 @@ fn vs_main(@builtin(vertex_index) vid : u32, @builtin(instance_index) iid : u32)
         params.view[0].xyz, params.view[1].xyz, params.view[2].xyz,
     ));
     let T = W * J;
-    var cov2d = transpose(T) * Vrk * T;
+    let cov2d = transpose(T) * Vrk * T;
 
     // Low-pass filter (0.1 antialiasing) to keep sub-pixel splats visible without excessive blur.
     let a = cov2d[0][0] + 0.1;

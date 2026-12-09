@@ -4,8 +4,8 @@
  * @license MIT
  *
  * The identity element of axis 1 (see docs/splat-ordering.md): every splat is
- * kept and the SortBackend seeds its own identity indices, so None + Bitonic is
- * exactly the baseline renderer.
+ * kept and the SortBackend seeds its own identity indices, so None is exactly the
+ * baseline renderer.
  */
 import { ReductionStage } from './reduction-stage.js';
 

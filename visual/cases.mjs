@@ -3,7 +3,7 @@
  *
  * rotX = pitch (radians), rotY = yaw (radians), zoom = camera distance.
  * sh = evaluated SH degree (0 flat … 3 full). reduction = 'none' | 'culled'.
- * render = 'instanced' (default) | 'tile'. sort = 'bitonic' (default) | 'radix'.
+ * render = 'instanced' (default) | 'tile'.
  * goldenOf = compare against another case's golden instead of owning one — how
  * the tile renderer is checked against the instanced renderer (its oracle).
  * Such cases never write goldens. threshold = per-case override of the
@@ -34,10 +34,6 @@ export const cases = [
     // --- Culled reduction: should match None from angles that keep the scene on-screen ---
     { name: 'front-sh3-culled',  rotX: 0.0,  rotY: 0.0,          zoom: 5, sh: 3, reduction: 'culled' },
     { name: 'threeq-sh3-culled', rotX: 0.4,  rotY: 0.8,          zoom: 5, sh: 3, reduction: 'culled' },
-
-    // --- Radix sort vs the bitonic oracle (radix must be a stable LSD sort) ---
-    { name: 'radix-threeq-sh3', rotX: 0.4, rotY: 0.8,         zoom: 5, sh: 3, reduction: 'none', sort: 'radix', goldenOf: 'threeq-sh3-none' },
-    { name: 'radix-side-sh3',   rotX: 0.0, rotY: Math.PI / 2, zoom: 5, sh: 3, reduction: 'none', sort: 'radix', goldenOf: 'side-sh3-none' },
 
     // --- Tile renderer vs the instanced oracle at the same pose ---
     // Tile accumulates in f32 and quantises once; instanced quantises every

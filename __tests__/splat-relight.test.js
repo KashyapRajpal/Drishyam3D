@@ -11,6 +11,7 @@ import {
   relightUniform,
   shadeSplat,
   splatNormal,
+  splatNormalInto,
   writeRelightParams,
 } from '../scripts/engine/splat-relight.js';
 import { DEFAULT_LIGHT, LIGHT_TYPE, mergeLight } from '../scripts/engine/light-model.js';
@@ -80,6 +81,31 @@ describe('splatNormal', () => {
 
   test('normalizes an unnormalized quaternion', () => {
     expectVec(splatNormal(2, 0, 0, 0, 1, 1, 0.1), [0, 0, 1]);
+  });
+});
+
+describe('splatNormalInto', () => {
+  test('writes the splatNormal result at the offset, leaving neighbouring entries alone', () => {
+    let s = 99;
+    const rnd = () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296) * 2 - 1;
+    for (let t = 0; t < 500; t++) {
+      const q = [rnd(), rnd(), rnd(), rnd()];
+      const scale = [Math.abs(rnd()) + 1e-3, Math.abs(rnd()) + 1e-3, Math.abs(rnd()) + 1e-3];
+      const out = new Float32Array(8).fill(-7);
+      splatNormalInto(out, 2, ...q, ...scale);
+      const want = splatNormal(...q, ...scale);
+      expect(Array.from(out.subarray(2, 5))).toEqual(want.map(Math.fround));
+      expect(out[0]).toBe(-7);
+      expect(out[1]).toBe(-7);
+      expect(out[5]).toBe(-7);
+      expect(out[7]).toBe(-7);
+    }
+  });
+
+  test('works on a plain array', () => {
+    const out = [0, 0, 0];
+    splatNormalInto(out, 0, 1, 0, 0, 0, 2, 1, 3);
+    expectVec(out, [0, 1, 0]);
   });
 });
 

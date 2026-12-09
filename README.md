@@ -9,10 +9,10 @@ Drishyam3D is a lightweight, browser-based 3D scene editor built with **WebGPU**
 ## Features
 
 *   **Dual Rendering Backends**: Choose between **WebGL** or **WebGPU** in Settings for high-performance rendering with modern GPU capabilities.
-*   **CPU and GPU Path Tracing**: Render the procedural Cornell Box or retained glTF geometry progressively, with live SPP, bounce, sampling, pause, and reset controls.
+*   **CPU and GPU Path Tracing**: Render the procedural Cornell Box or retained glTF geometry progressively, with live SPP, bounce, sampling, pause, and reset controls, plus a Max samples cap (1–100,000) that stops accumulation when reached.
 *   **Hybrid Ray-Traced Shadows**: Keep WebGPU raster primary visibility while tracing real-time hard shadows for glTF objects, with directional/point light controls and BLAS/TLAS timing stats.
 *   **Triangle-Based Rendering**: Render meshes, glTF models, and procedural shapes with full shader control.
-*   **3D Gaussian Splatting**: Load and render `.ply` and Niantic `.spz` scenes captured with neural rendering techniques (WebGPU). Includes GPU depth ordering with selectable bitonic or radix sort, frustum culling, spherical-harmonics degree control, and debug visualization modes.
+*   **3D Gaussian Splatting**: Load and render `.ply` and Niantic `.spz` scenes captured with neural rendering techniques (WebGPU). Includes GPU radix depth ordering, optional frustum culling, spherical-harmonics degree control, and debug visualization modes.
 *   **Flexible Model Import**: Import glTF models (`.gltf` or binary `.glb`) from local files, `.zip` archives, or entire directories, or load a sample model directly from the web.
 *   **Custom GLTF Parser**: A built-in, simplified GLTF 2.0 parser handles common model structures.
 *   **Dual-Panel Code Editor**:
@@ -128,7 +128,7 @@ See [**`docs/editor-feature-roadmap.md`**](docs/editor-feature-roadmap.md) for d
 | **Phase 1** | **Local File System Access API** (`⌘O`, `⌘S`) | ✅ Completed |
 | **Phase 2** | **Texture & Logo Mapping** | ✅ Completed |
 | **Phase 3** | **Ray Tracing & Hybrid Shadows** (GPU/CPU Path Tracing + Deferred Ray Occlusion) | ✅ Completed |
-| **Phase 3a** | **3D Gaussian Splatting** (Bitonic/Radix GPU Ordering, Culling & SH) | ✅ Completed |
+| **Phase 3a** | **3D Gaussian Splatting** (Radix GPU Ordering, Culling & SH) | ✅ Completed |
 | **Phase 3e** | **Compute Tile Renderer** (GPU 16×16 tile binning, radix-sorted tile lists, Tile Density view) | ✅ Completed |
 | **Phase 3c** | **UI Modernization & Command Palette** (`⌘K`, Minimal View + Studio Edit) | ✅ Completed |
 | **Phase 3d** | **Automated High-DPI Screenshot & README Sync Pipeline** | ✅ Completed |

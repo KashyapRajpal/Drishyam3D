@@ -62,6 +62,39 @@ export function mergeSplatRelight(current = DEFAULT_SPLAT_RELIGHT, partial = {})
 }
 
 /**
+ * Allocation-free splatNormal: writes the unit normal into `out[offset..offset+2]`
+ * (a plain array or a Float32Array, e.g. the packed splat buffer itself).
+ * This is the one implementation; splatNormal() delegates to it.
+ * @param {ArrayLike<number>} out @param {number} offset
+ * @param {number} qw @param {number} qx @param {number} qy @param {number} qz
+ *        rotation quaternion (w,x,y,z), as stored by the loaders
+ * @param {number} sx @param {number} sy @param {number} sz  per-axis scales
+ */
+export function splatNormalInto(out, offset, qw, qx, qy, qz, sx, sy, sz) {
+    let axis = 0;
+    if (Math.abs(sy) < Math.abs(sx)) axis = 1;
+    if (Math.abs(sz) < Math.abs(axis === 0 ? sx : sy)) axis = 2;
+
+    const len = Math.hypot(qw, qx, qy, qz) || 1;
+    const w = qw / len, x = qx / len, y = qy / len, z = qz / len;
+    // Column `axis` of the rotation matrix (same convention as quatToMat3 in
+    // splat-helpers.js, so the normal is the covariance's own short axis).
+    let nx, ny, nz;
+    if (axis === 0) {
+        nx = 1 - 2 * (y * y + z * z); ny = 2 * (x * y + w * z); nz = 2 * (x * z - w * y);
+    } else if (axis === 1) {
+        nx = 2 * (x * y - w * z); ny = 1 - 2 * (x * x + z * z); nz = 2 * (y * z + w * x);
+    } else {
+        nx = 2 * (x * z + w * y); ny = 2 * (y * z - w * x); nz = 1 - 2 * (x * x + y * y);
+    }
+
+    const nl = Math.hypot(nx, ny, nz) || 1;
+    out[offset] = nx / nl;
+    out[offset + 1] = ny / nl;
+    out[offset + 2] = nz / nl;
+}
+
+/**
  * Unit normal of one splat: the rotation's column along the smallest scale
  * axis (ties keep the lower axis). Sign is arbitrary — shading flips it to
  * face the camera, since a disc has no inherent front.
@@ -71,21 +104,9 @@ export function mergeSplatRelight(current = DEFAULT_SPLAT_RELIGHT, partial = {})
  * @returns {[number, number, number]}
  */
 export function splatNormal(qw, qx, qy, qz, sx, sy, sz) {
-    let axis = 0;
-    if (Math.abs(sy) < Math.abs(sx)) axis = 1;
-    if (Math.abs(sz) < Math.abs(axis === 0 ? sx : sy)) axis = 2;
-
-    const len = Math.hypot(qw, qx, qy, qz) || 1;
-    const w = qw / len, x = qx / len, y = qy / len, z = qz / len;
-    // Column `axis` of the rotation matrix (same convention as quatToMat3 in
-    // splat-helpers.js, so the normal is the covariance's own short axis).
-    let n;
-    if (axis === 0) n = [1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y)];
-    else if (axis === 1) n = [2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x)];
-    else n = [2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)];
-
-    const nl = Math.hypot(n[0], n[1], n[2]) || 1;
-    return [n[0] / nl, n[1] / nl, n[2] / nl];
+    const out = [0, 0, 0];
+    splatNormalInto(out, 0, qw, qx, qy, qz, sx, sy, sz);
+    return out;
 }
 
 /**

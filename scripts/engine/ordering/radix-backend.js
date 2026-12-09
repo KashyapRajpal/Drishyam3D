@@ -3,10 +3,9 @@
  * @copyright 2026 Kashyap Rajpal
  * @license MIT
  *
- * Drop-in alternative to BitonicSortBackend on the Sort axis: same SortBackend
- * contract, same maskKeys hook position, so SplatRenderer and the Culled
- * reduction are unchanged. O(N) work in ~13 dispatches with no power-of-two
- * padding, against bitonic's O(N log²N) over O(log²N) dispatches.
+ * The depth sort for splats: SortBackend contract, maskKeys hook between the key
+ * pass and the sort passes (so the Culled reduction plugs in here). O(N) work in
+ * ~13 dispatches with no power-of-two padding.
  *
  * Reuses compute_keys from splat-sort.wgsl verbatim — it already writes the f32
  * depth keys and seeds indices[i]=i, which is exactly what the radix wants. The
@@ -32,6 +31,7 @@ export class RadixSortBackend extends SortBackend {
         this.pipelines = null;      // { encode, histogram, scan, scatter }
         this.bindGroupLayout = null;
         this.keysParamsBuffer = null;
+        this.keysParamsData = new ArrayBuffer(KEYS_PARAMS_SIZE);
         this.radixParamsBuffer = null;
         this.res = null;            // per-drawable buffers + bind groups
     }
@@ -42,6 +42,9 @@ export class RadixSortBackend extends SortBackend {
     init() {
         this.keysParamsBuffer = createUniformBuffer(this.device, KEYS_PARAMS_SIZE);
         this.radixParamsBuffer = createUniformBuffer(this.device, RADIX_PASSES * PARAMS_STRIDE);
+        // Typed views over keysParamsData, made once so run() allocates nothing per frame.
+        this.keysParamsF32 = new Float32Array(this.keysParamsData);
+        this.keysParamsU32 = new Uint32Array(this.keysParamsData);
     }
 
     /**
@@ -158,7 +161,7 @@ export class RadixSortBackend extends SortBackend {
      * passes. Every radix dispatch shares one compute pass: WebGPU orders
      * dispatches within a pass and synchronises storage writes between them, so
      * no explicit barriers are needed and the whole sort wears a single 'sort'
-     * timestamp span — directly comparable to bitonic's.
+     * timestamp span.
      * @returns {{ indexBuffer: GPUBuffer, count: number, indirect: GPUBuffer|null }}
      */
     run(frame, drawable, reduction) {
@@ -169,16 +172,14 @@ export class RadixSortBackend extends SortBackend {
 
         const { padded, blockCount, bindGroups, keysBindGroup } = this.res;
 
-        // Keys params: view + count + padded (same struct the bitonic path uses).
-        const keysParams = new ArrayBuffer(KEYS_PARAMS_SIZE);
-        new Float32Array(keysParams).set(viewMatrix, 0);
-        const ku = new Uint32Array(keysParams);
-        ku[16] = drawable.count;
-        ku[17] = padded;
-        device.queue.writeBuffer(this.keysParamsBuffer, 0, keysParams);
+        // Keys params: view + count + padded (KeysParams in splat-sort.wgsl).
+        this.keysParamsF32.set(viewMatrix, 0);
+        this.keysParamsU32[16] = drawable.count;
+        this.keysParamsU32[17] = padded;
+        device.queue.writeBuffer(this.keysParamsBuffer, 0, this.keysParamsData);
 
-        // Pass 1: depth keys + identity indices (untimed, exactly as bitonic
-        // leaves it — so the 'sort' spans measure the same scope on both).
+        // Pass 1: depth keys + identity indices (untimed, so the 'sort' span covers
+        // only the sort passes below).
         {
             const pass = encoder.beginComputePass();
             pass.setPipeline(this.keysPipeline);
@@ -188,8 +189,7 @@ export class RadixSortBackend extends SortBackend {
         }
 
         // Reduction hook: mask culled keys in the f32 buffer, count visible
-        // instances. Same position as in the bitonic backend, so Culled composes
-        // without knowing which sort is active.
+        // instances. The reduction composes with the sort through this hook.
         let indirect = null;
         if (reduction && typeof reduction.maskKeys === 'function') {
             indirect = reduction.maskKeys(frame, {

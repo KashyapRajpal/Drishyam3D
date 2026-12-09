@@ -103,7 +103,6 @@ for (const c of cases) {
         e.camera.setPose(c.rotX, c.rotY, c.zoom);
         e.setSplatShDegree(c.sh);
         e.setSplatReduction(c.reduction);
-        e.setSplatSort(c.sort ?? 'bitonic');
         e.setSplatRenderMode(c.render ?? 'instanced');
         // Always set (an empty stack when the case has none) so effects never leak between cases.
         e.setPostEffects(c.effects ?? []);

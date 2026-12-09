@@ -12,7 +12,7 @@ Comprehensive architecture and delivery roadmap for **Drishyam3D** — tracking 
 | **Phase 1** | **Local File System Access API** | ✅ Completed | Native `Cmd+O` / `Cmd+S` disk save/load for WGSL/GLSL shaders and JS scene scripts. |
 | **Phase 2** | **Texture & Logo Mapping** | ✅ Completed | Drishyam3D logo mapping across 3D primitives; single-texture upload support. |
 | **Phase 3** | **Ray Tracing & Hybrid Shadows** | ✅ Completed | CPU/GPU Progressive Path Tracing (Cornell Box) + Real-time Hybrid Ray-Traced Shadows. |
-| **Phase 3a**| **3D Gaussian Splatting (3DGS)** | ✅ Completed | Neural `.ply` ingestion, pluggable GPU depth ordering (bitonic / radix sort, frustum culling), SH degree 0–3, alpha blending. |
+| **Phase 3a**| **3D Gaussian Splatting (3DGS)** | ✅ Completed | Neural `.ply` ingestion, GPU radix depth sort, frustum culling, SH degree 0–3, alpha blending. |
 | **Phase 3e**| **Compute Tile Renderer (3DGS)** | ✅ Completed | 16×16 tile binning on the GPU: prefix-scan duplication, exact conic-vs-tile culling, radix-sorted (tile, depth) keys, shared-memory front-to-back composite, Tile Density debug view. |
 | **Phase 3b**| **Split-Screen Compare Slider** | ❌ Removed | Scaffolding removed during UI modernization; may return with the post-processing before/after view. |
 | **Phase 3c**| **UI Modernization & Dual Modes** | ✅ Completed | Minimal View Mode (floating glass HUD) + Studio Edit Mode (tabbed CodeMirror IDE). |
@@ -33,12 +33,12 @@ Comprehensive architecture and delivery roadmap for **Drishyam3D** — tracking 
 - **Persistent Viewport**: Canvas is never destroyed when switching modes, preserving WebGPU contexts and animation loops.
 
 ### 2. Hardware Ray Tracing & Progressive Path Tracing
-- **Progressive Global Illumination**: Multi-bounce diffuse path tracing with real-time SPP accumulation and live pause/resume controls.
+- **Progressive Global Illumination**: Multi-bounce diffuse path tracing with real-time SPP accumulation, live pause/resume controls, and a Max samples cap (1–100,000, logarithmic; default 100,000). Accumulation stops at the cap. Lowering it below the current count stops immediately, and raising it resumes without a reset. Progress shows as `spp / cap`. CPU and GPU path tracing only.
 - **Hybrid Real-Time Shadows**: WebGPU G-buffer rasterization coupled with compute-traced hard shadow rays for retained glTF models.
 - **Acceleration Structures**: Built-in BLAS and TLAS builders with SAH/BVH acceleration.
 
 ### 3. Neural 3D Gaussian Splatting
-- **Pluggable GPU Ordering**: Per-frame depth sorting on WebGPU compute shaders with a runtime sort/reduction matrix — bitonic (exact reference) or radix sort, with optional frustum culling and GPU timing. See [splat-ordering.md](splat-ordering.md).
+- **GPU Radix Ordering**: Per-frame depth sorting on WebGPU compute shaders (4-pass 8-bit LSD radix, exact), with optional frustum culling (Reduction axis: None / Culled) and GPU timing. The earlier bitonic sort was removed on 2026-11-17. See [splat-ordering.md](splat-ordering.md).
 - **Spherical Harmonics**: View-dependent color representation (degrees 0–3) with premultiplied alpha blending.
 - **Compute Tile Renderer**: A second splat renderer that bins splats into 16×16 screen tiles on the GPU and composites each tile from shared memory, with a Tile Density heatmap for inspecting per-tile overlap. See [splat-rendering.md](splat-rendering.md#compute-tile-renderer).
 

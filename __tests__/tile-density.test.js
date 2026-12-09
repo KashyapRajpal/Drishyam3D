@@ -20,6 +20,12 @@ describe('tile density scale', () => {
     expect(Number(m[1])).toBe(DENSITY_LOG2_MAX);
   });
 
+  test('legend ticks are frozen so shared consumers cannot change them', () => {
+    expect(Object.isFrozen(DENSITY_TICKS)).toBe(true);
+    expect(() => DENSITY_TICKS.push(1)).toThrow(TypeError);
+    expect(() => { DENSITY_TICKS[0] = 2; }).toThrow(TypeError);
+  });
+
   test('maps counts onto [0, 1] monotonically, empty tiles to 0', () => {
     expect(densityToUnit(0)).toBe(0);
     expect(densityToUnit(2 ** DENSITY_LOG2_MAX)).toBeCloseTo(1, 3);

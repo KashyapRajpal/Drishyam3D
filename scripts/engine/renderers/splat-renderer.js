@@ -18,7 +18,6 @@ import {
     createSplatDebugPipeline,
     shCoeffCount,
 } from '../splat-helpers.js';
-import { BitonicSortBackend } from '../ordering/bitonic-backend.js';
 import { RadixSortBackend } from '../ordering/radix-backend.js';
 import { NoneReduction } from '../ordering/none-reduction.js';
 import { CulledReduction } from '../ordering/culled-reduction.js';
@@ -48,29 +47,26 @@ export class SplatRenderer extends Renderer {
 
         this.debugMode = 'off'; // 'off' | 'points' | 'normals'
         this.relight = DEFAULT_SPLAT_RELIGHT;
+        // SplatRelight uniform for the current relight + debug state. Rebuilt only by
+        // setRelight/setDebugMode, so record() does not allocate per frame.
+        this._updateRelightUniform();
         // Upper bound on SH degree, for A/B-ing view-dependent colour in the UI.
         this.maxShDegree = 3;
 
-        // Pluggable ordering (see docs/splat-ordering.md). Both axes swap at
-        // runtime: sort between Bitonic (exact oracle) and Radix via setSort(),
-        // reduction between None (passthrough) and Culled via setReduction().
-        this.bitonicSort = new BitonicSortBackend(device);
+        // Pluggable ordering (see docs/splat-ordering.md). The depth sort is Radix;
+        // the reduction axis swaps between None (passthrough) and Culled via setReduction().
         this.radixSort = new RadixSortBackend(device);
-        this.sortBackend = this.bitonicSort;
+        this.sortBackend = this.radixSort;
         this.noneReduction = new NoneReduction(device);
         this.culledReduction = new CulledReduction(device);
         this.reduction = this.noneReduction;
 
         this.renderBindGroup = null;
         this.debugBindGroup = null;
-        // Held so setSort() can rebuild the render bind group, which binds the
-        // *active* backend's index buffer.
-        this.drawable = null;
     }
 
     init() {
         this.renderParamsBuffer = createUniformBuffer(this.device, RENDER_PARAMS_SIZE);
-        this.bitonicSort.init();
         this.radixSort.init();
         this.noneReduction.init();
         this.culledReduction.init();
@@ -80,7 +76,6 @@ export class SplatRenderer extends Renderer {
     setShaders(splatWgsl, sortWgsl, cullWgsl, radixWgsl) {
         this.renderPipeline = createSplatRenderPipeline(this.device, splatWgsl, this.format);
         this.debugPipeline = createSplatDebugPipeline(this.device, splatWgsl, this.format);
-        this.bitonicSort.setShaders(sortWgsl);
         this.radixSort.setShaders(sortWgsl, radixWgsl);
         if (cullWgsl) this.culledReduction.setShaders(cullWgsl);
     }
@@ -88,11 +83,17 @@ export class SplatRenderer extends Renderer {
     /** 'off' | 'points' | 'normals'; anything else is 'off'. */
     setDebugMode(mode) {
         this.debugMode = mode === 'points' || mode === 'normals' ? mode : 'off';
+        this._updateRelightUniform();
     }
 
     /** Relight state (see splat-relight.js); sanitised so bad input cannot reach the GPU. */
     setRelight(state) {
         this.relight = mergeSplatRelight(DEFAULT_SPLAT_RELIGHT, state ?? {});
+        this._updateRelightUniform();
+    }
+
+    _updateRelightUniform() {
+        this.relightU = relightUniform(this.relight, { showNormals: this.debugMode === 'normals' });
     }
 
     /** Select the reduction axis: 'none' (passthrough) or 'culled' (frustum cull). */
@@ -100,28 +101,12 @@ export class SplatRenderer extends Renderer {
         this.reduction = mode === 'culled' ? this.culledReduction : this.noneReduction;
     }
 
-    /**
-     * Select the sort axis: 'bitonic' (exact oracle) or 'radix'.
-     *
-     * Unlike the reduction axis, this must re-prepare: the render bind group
-     * holds the *previous* backend's index buffer, so drawing without a rebuild
-     * would read a stale (or destroyed) buffer. The outgoing backend's
-     * per-drawable buffers are released so only the active one is resident.
-     */
-    setSort(mode) {
-        const next = mode === 'radix' ? this.radixSort : this.bitonicSort;
-        if (next === this.sortBackend) return;
-        this.sortBackend.releaseDrawable(this.drawable);
-        this.sortBackend = next;
-        if (this.drawable) this.prepare(this.drawable);
-    }
-
     /** Debug info for the stats overlay: active sort/reduction + visible-splat count. */
     getReductionInfo() {
         return {
             mode: this.reduction.name,
             sort: this.sortBackend.name,
-            visible: this.reduction.lastVisibleCount ?? -1, // -1 ⇒ not culling (all visible)
+            visible: this.reduction.visibleCount, // -1 ⇒ not culling (all visible)
         };
     }
 
@@ -133,7 +118,6 @@ export class SplatRenderer extends Renderer {
     prepare(drawable) {
         this.renderBindGroup = null;
         this.debugBindGroup = null;
-        this.drawable = drawable ?? null;
         if (!drawable || drawable.kind !== 'splat' || !drawable.count || !drawable.shBuffer) return;
         if (!this.renderPipeline || !this.renderParamsBuffer) return;
 
@@ -180,10 +164,7 @@ export class SplatRenderer extends Renderer {
         this.renderParamsData[37] = eye[1];
         this.renderParamsData[38] = eye[2];
         this.renderParamsU32[39] = Math.min(drawable.shDegree ?? 0, this.maxShDegree);
-        writeRelightParams(
-            this.renderParamsData, this.renderParamsU32, RELIGHT_PARAMS_OFFSET,
-            relightUniform(this.relight, { showNormals: this.debugMode === 'normals' }),
-        );
+        writeRelightParams(this.renderParamsData, this.renderParamsU32, RELIGHT_PARAMS_OFFSET, this.relightU);
         device.queue.writeBuffer(this.renderParamsBuffer, 0, this.renderParamsData);
 
         const colorAttachment = {
@@ -232,17 +213,14 @@ export class SplatRenderer extends Renderer {
         // The storage and SH buffers are owned by the drawable (created by the facade).
         if (drawable?.storageBuffer?.destroy) drawable.storageBuffer.destroy();
         if (drawable?.shBuffer?.destroy) drawable.shBuffer.destroy();
-        this.bitonicSort.releaseDrawable(drawable);
         this.radixSort.releaseDrawable(drawable);
         this.noneReduction.releaseDrawable(drawable);
         this.culledReduction.releaseDrawable(drawable);
         this.renderBindGroup = null;
         this.debugBindGroup = null;
-        this.drawable = null;
     }
 
     destroy() {
-        this.bitonicSort.destroy();
         this.radixSort.destroy();
         this.noneReduction.destroy();
         this.culledReduction.destroy();

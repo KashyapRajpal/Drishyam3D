@@ -5,10 +5,10 @@
 //   aabbInFrustum() in ordering/spatial/frustum.js (unit-tested there).
 // apply_cull:  one thread per splat → find its grid cell; if that cell is culled,
 //   sink the splat's sort key past the visible set; otherwise bump the visible
-//   instance count. The bitonic sort then pushes visible splats to the front and
-//   drawIndirect renders only instanceCount of them. Depends on compute_keys
-//   having already written keys[i]; this only masks them (splat-sort.wgsl is
-//   left untouched).
+//   instance count. The radix sort then places the visible splats first (culled
+//   keys are FAR_KEY, so they sort last) and drawIndirect renders only
+//   instanceCount of them. Depends on compute_keys having already written keys[i];
+//   this only masks them (splat-sort.wgsl is left untouched).
 
 struct CullParams {
     planes    : array<vec4<f32>, 6>, // world-space frustum planes (a,b,c,d)

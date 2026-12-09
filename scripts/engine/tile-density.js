@@ -11,8 +11,8 @@
 /** Heatmap spans 0 … 2^16 overlapping splats. Must match splat-tile-render.wgsl. */
 export const DENSITY_LOG2_MAX = 16;
 
-/** Legend ticks: overlapping-splat counts at evenly spaced log2 positions. */
-export const DENSITY_TICKS = [1, 16, 256, 4096, 65536];
+/** Legend ticks: overlapping-splat counts at evenly spaced log2 positions. Frozen: shared by the legend. */
+export const DENSITY_TICKS = Object.freeze([1, 16, 256, 4096, 65536]);
 
 const RED4 = [0.13572138, 4.61539260, -42.66032258, 132.13108234];
 const GREEN4 = [0.09140261, 2.19418839, 4.84296658, -14.18503333];

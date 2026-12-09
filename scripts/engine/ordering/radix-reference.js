@@ -178,7 +178,7 @@ export function scatter(keysIn, idxIn, keysOut, idxOut, base, pass, blockSize = 
  * Full 4-pass LSD radix sort of splat indices by ascending depth key.
  *
  * Ascending order = most-negative view z (farthest) first = correct
- * back-to-front draw order, matching the bitonic backend it replaces.
+ * back-to-front draw order.
  *
  * Stable, as is the GPU equivalent (see the file header).
  *

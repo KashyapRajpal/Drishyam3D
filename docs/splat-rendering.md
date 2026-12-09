@@ -26,7 +26,7 @@ flowchart TD
 
     subgraph frame ["Per frame (SplatRenderer.record)"]
       E --> F["compute_keys:<br/>view-space depth key per splat"]
-      F --> G["bitonic_step ×O(log²N):<br/>sort indices back-to-front"]
+      F --> G["encode_keys → 4 × radix passes<br/>(histogram, scan, scatter):<br/>sort indices back-to-front"]
       G --> H["render pass:<br/>draw(4, count) instanced quads"]
       H --> I["premultiplied alpha blend<br/>→ swapchain"]
     end
@@ -39,8 +39,9 @@ The **data → GPU boundary** is deliberate: [ply-loader.js](../scripts/engine/p
 ### Per-frame passes
 
 1. **`compute_keys`** — writes a view-space depth key per splat and seeds `indices[i] = i`.
-2. **`bitonic_step`** (×O(log²N) dispatches) — compare-exchange stages that sort the index array
-   back-to-front. The `(k, j)` stage schedule is camera-independent and precomputed.
+2. **Radix sort** — `encode_keys` converts the keys to order-preserving `u32`, then four 8-bit LSD
+   passes (`histogram` → `scan_hist` → `scatter`) sort the index array back-to-front. See
+   [Sorting](#sorting).
 3. **Render pass** — `draw(4, count)`: a 4-vertex triangle-strip quad per splat *instance*. The
    vertex shader projects the splat to a screen-space ellipse and expands the quad to cover it;
    the fragment shader evaluates the Gaussian falloff and outputs premultiplied color. Depth test
@@ -172,19 +173,41 @@ Code: [splat-relight.js](../scripts/engine/splat-relight.js) (JS reference, `sha
 
 ## Sorting
 
-The depth sort is a **bitonic sort** implemented as compute passes in
-[splat-sort.wgsl](../assets/shaders/splat-sort.wgsl):
+The depth sort is an **LSD radix sort** (4 × 8-bit passes over the 32-bit depth key), split
+between two files:
 
-- **`compute_keys`** — `key = viewPos.z` (negative in front). Ascending sort ⇒ most-negative
-  (farthest) first ⇒ correct back-to-front draw order. Padding entries (up to the next power of
-  two) get `key = 3e38` so they sink past the real count and are never drawn.
-- **`bitonic_step`** — one compare-exchange stage. The host dispatches O(log²N) stages; each
-  stage's `(k, j)` pair is camera-independent and precomputed into a step-uniform buffer
-  ([splat-renderer.js](../scripts/engine/renderers/splat-renderer.js) `_stages`).
+- **`compute_keys`** in [splat-sort.wgsl](../assets/shaders/splat-sort.wgsl) — `key = viewPos.z`
+  (negative in front). Ascending sort ⇒ most-negative (farthest) first ⇒ correct back-to-front
+  draw order. Padding entries (up to the next `BLOCK` multiple) get `key = 3e38` so they sink past
+  the real count and are never drawn. It also seeds `indices[i] = i`.
+- **Radix passes** in [splat-radix-sort.wgsl](../assets/shaders/splat-radix-sort.wgsl), driven by
+  [ordering/radix-backend.js](../scripts/engine/ordering/radix-backend.js) (`RadixSortBackend`):
+  1. **`encode_keys`** — maps each `f32` key to an order-preserving `u32` (`orderable()`: flip the
+     sign bit for positives, invert all bits for negatives). Ascending `u32` order then equals
+     ascending depth order, and `FAR_KEY` maps near `0xFFFFFFFF`, so culled and padding entries
+     sink to the end.
+  2. **Four passes**, one per key byte. Each pass runs **`histogram`** (256 digit counts per
+     4096-element block, written digit-major), **`scan_hist`** (one workgroup computes the
+     exclusive prefix sum of the whole histogram matrix) and **`scatter`** (each element goes to
+     `base[digit][block]` plus its stable rank within the block, found with a per-digit ballot).
+     Stability is what makes the LSD passes compose.
 
-**Cost profile:** bitonic is **O(N log²N)** work over O(log²N) dispatches, with the index array
-padded to the next power of two (`nextPow2`). It's simple and self-contained but dominates the
-frame at scale — the primary motivation for the tile renderer's radix sort below.
+The Reduction axis hooks in between `compute_keys` and `encode_keys`: `Culled` sinks off-frustum
+keys to `FAR_KEY` and writes the visible count to an indirect-draw buffer.
+
+**Dispatches:** `compute_keys` and `encode_keys` plus 4 × 3 radix dispatches. The 13 dispatches
+after `compute_keys` share one compute pass and one `sort` GPU timestamp span.
+
+**Buffers and parity:** the key and index buffers each hold two halves for ping-pong, and each pass
+reads one half and writes the other. Four passes is an even count, so the sorted indices land back
+in half 0, which the render bind group binds at offset 0. All four passes always run; skipping any
+would leave the result in the wrong half.
+
+**Cost profile:** **O(N)** work over the real splat count (padded only to a 4096-element block), in
+a fixed number of dispatches. The sort is exact and deterministic, and equal keys keep their input
+order. The earlier bitonic sort (O(N log²N) over a power-of-two padded array) was removed on
+2026-11-17. Radix is now the only splat depth sort. Benchmarks are in
+[splat-radix-sort.md](splat-radix-sort.md#results).
 
 ---
 
@@ -196,7 +219,9 @@ frame at scale — the primary motivation for the tile renderer's radix sort bel
 | [splat-helpers.js](../scripts/engine/splat-helpers.js) | Pure packing (`packSplats`, `packShCoeffs`, `fitShDegree`) + GPU resource/pipeline builders |
 | [renderers/splat-renderer.js](../scripts/engine/renderers/splat-renderer.js) | `SplatRenderer` — owns sort + blend pipelines, bind groups, per-frame record |
 | [assets/shaders/splat.wgsl](../assets/shaders/splat.wgsl) | EWA projection + Gaussian falloff + SH eval; debug-points entry points |
-| [assets/shaders/splat-sort.wgsl](../assets/shaders/splat-sort.wgsl) | Bitonic depth sort (`compute_keys`, `bitonic_step`) |
+| [assets/shaders/splat-sort.wgsl](../assets/shaders/splat-sort.wgsl) | Depth-key generation (`compute_keys`), shared with the radix sort |
+| [assets/shaders/splat-radix-sort.wgsl](../assets/shaders/splat-radix-sort.wgsl) | Instanced depth sort: `encode_keys`, `histogram`, `scan_hist`, `scatter` (4 × 8-bit LSD) |
+| [ordering/radix-backend.js](../scripts/engine/ordering/radix-backend.js) | `RadixSortBackend` — owns the instanced sort buffers and records the sort passes |
 | [renderers/splat-tile-renderer.js](../scripts/engine/renderers/splat-tile-renderer.js) | `SplatTileRenderer` — compute tile renderer: owns the bin, sort, range and composite passes |
 | [assets/shaders/splat-tile-render.wgsl](../assets/shaders/splat-tile-render.wgsl) | Tile preprocess, scan, duplicate, ranges and composite entry points |
 | [tile-binning.js](../scripts/engine/tile-binning.js) | Pure JS reference for tile footprints, keys and list capacity (unit-tested) |
@@ -232,7 +257,8 @@ These are structural to the instanced sort-then-rasterize path. The
    where splats overlap a pixel in a different order than their global order — subtle blend errors.
 2. **Overdraw with no early-out.** Every splat rasterizes and blends its full quad; a saturated
    pixel keeps accumulating occluded splats it can't see.
-3. **Sort cost.** Bitonic's O(N log²N) dominates large scenes; there's no per-tile locality.
+3. **Sort cost.** The instanced path re-sorts every splat each frame; even the O(N) radix sort is a
+   large share of the frame at scale, and there's no per-tile locality.
 4. **No splat + triangle mixing** in one scene (the splat pass runs with depth off).
 
 ---
@@ -336,8 +362,8 @@ The stats overlay also shows list usage (entries needed, capacity, overflow).
 - Depth precision (above): near-equal depths tie and keep input order.
 - The list is capped at one storage binding. A frame that needs more drops entries until the list
   grows, and it can grow only up to that cap.
-- The Sort and Reduction axes do not apply in Tile mode. The tile renderer has one sort (radix) and
-  no bitonic backend.
+- The Sort and Reduction axes do not apply in Tile mode. The tile renderer uses its own radix sort
+  (`TileKeySort`), and the instanced path's sort is radix-only.
 
 ---
 
@@ -345,12 +371,10 @@ The stats overlay also shows list usage (entries needed, capacity, overflow).
 
 The compute tile renderer above is shipped. What remains:
 
-1. **Sort choice in Tile mode.** Tile mode always uses its own radix sort (`TileKeySort`). Bitonic
-   is not wired into it, so the bitonic-vs-radix comparison covers only the instanced path.
-2. **Scenes past one storage binding.** The key list is capped at `maxCapacity`, and growth lags a
+1. **Scenes past one storage binding.** The key list is capped at `maxCapacity`, and growth lags a
    frame behind the need. Lifting the cap needs chunked key lists, a design change rather than a
    patch.
-3. **Ordering module for Tile mode.** The pluggable ordering design in
+2. **Ordering module for Tile mode.** The pluggable ordering design in
    **[splat-ordering.md](splat-ordering.md)** (grid and LOD backends, and their milestones) is
    written for the instanced path and is not applied to the tile renderer.
 

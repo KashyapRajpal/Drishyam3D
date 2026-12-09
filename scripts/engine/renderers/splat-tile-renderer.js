@@ -125,6 +125,7 @@ export class SplatTileRenderer extends Renderer {
         this.maxShDegree = 3;
         this.debugMode = 'off';
         this.relight = DEFAULT_SPLAT_RELIGHT;
+        this._updateRelightUniform(); // rebuilt by setRelight/setDebugMode, not per frame
 
         this.keySort = new TileKeySort(device);
         this.maxBindingBytes = Math.min(
@@ -134,6 +135,10 @@ export class SplatTileRenderer extends Renderer {
 
         // Per-drawable state.
         this.drawable = null;
+        // A drawable whose prepare() failed (e.g. too many splats for 1D dispatch, or no
+        // shBuffer yet). record() skips it so the failure is attempted once, not every
+        // frame; setShaders() and releaseDrawable() clear it.
+        this.failedDrawable = null;
         this.drawableRes = null;   // { projected, offsets, blockSums, counters, radixParams, dispatchArgs }
         this.capacity = 0;
         this.pendingCapacity = 0;  // set by the length readback; applied on the next record()
@@ -161,7 +166,7 @@ export class SplatTileRenderer extends Renderer {
      */
     setShaders(blitWgsl, tileWgsl, radixWgsl) {
         if (!blitWgsl || !tileWgsl) return;
-        const drawable = this.drawable;
+        const drawable = this.drawable ?? this.failedDrawable; // a failed one gets its retry here
         this._releaseDrawableState();
         this._releaseSizeState();
         try {
@@ -203,12 +208,18 @@ export class SplatTileRenderer extends Renderer {
     /** Relight state (see splat-relight.js); sanitised so bad input cannot reach the GPU. */
     setRelight(state) {
         this.relight = mergeSplatRelight(DEFAULT_SPLAT_RELIGHT, state ?? {});
+        this._updateRelightUniform();
     }
 
     /** 'off' | 'tile-density' | 'normals'. Unknown modes (e.g. instanced 'points') fall back to off. */
     setDebugMode(mode) {
         this.debugMode = Object.hasOwn(TILE_DEBUG_MODES, mode) ? mode : 'off';
         if (this.debugMode !== 'tile-density') this.densityStats = null;
+        this._updateRelightUniform();
+    }
+
+    _updateRelightUniform() {
+        this.relightU = relightUniform(this.relight, { showNormals: this.debugMode === 'normals' });
     }
 
     /** Latest per-tile list-length summary, or null outside tile-density mode. */
@@ -228,11 +239,16 @@ export class SplatTileRenderer extends Renderer {
 
     prepare(drawable) {
         this._releaseDrawableState();
-        if (!drawable || drawable.kind !== 'splat' || !drawable.count || !drawable.shBuffer) return;
-        if (!this.pipelines || !this.keySort.ready || !this.paramsBuffer) return;
+        if (!this._createDrawableState(drawable) && drawable) this.failedDrawable = drawable;
+    }
+
+    /** Builds this drawable's buffers. Returns false when it cannot be tiled (yet). */
+    _createDrawableState(drawable) {
+        if (!drawable || drawable.kind !== 'splat' || !drawable.count || !drawable.shBuffer) return false;
+        if (!this.pipelines || !this.keySort.ready || !this.paramsBuffer) return false;
         if (Math.ceil(drawable.count / WORKGROUP) > MAX_WORKGROUPS_1D) {
             console.warn(`SplatTileRenderer: ${drawable.count} splats exceeds the 1D dispatch limit; use the instanced renderer.`);
-            return;
+            return false;
         }
 
         const { device } = this;
@@ -251,6 +267,7 @@ export class SplatTileRenderer extends Renderer {
         this.countersReadback = new Readback(device, COUNTERS_SIZE);
         this.listStats = null;
         this._allocateList(initialCapacity(count, this.maxBindingBytes));
+        return true;
     }
 
     _allocateList(capacity) {
@@ -367,17 +384,14 @@ export class SplatTileRenderer extends Renderer {
         this.paramsU32[42] = TILE_DEBUG_MODES[this.debugMode];
         this.paramsU32[43] = 32 - tileBitsFor(tilesX * tilesY); // depthBits
         this.paramsU32[44] = this.capacity;
-        writeRelightParams(
-            this.paramsData, this.paramsU32, RELIGHT_PARAMS_OFFSET,
-            relightUniform(this.relight, { showNormals: this.debugMode === 'normals' }),
-        );
+        writeRelightParams(this.paramsData, this.paramsU32, RELIGHT_PARAMS_OFFSET, this.relightU);
         device.queue.writeBuffer(this.paramsBuffer, 0, this.paramsData);
     }
 
     record(frame, drawable) {
         if (!drawable || drawable.kind !== 'splat' || !drawable.count) return;
         if (!this.blitPipeline || !this.pipelines) return;
-        if (drawable !== this.drawable) this.prepare(drawable);
+        if (drawable !== this.drawable && drawable !== this.failedDrawable) this.prepare(drawable);
         if (!this.drawableRes || !this.keySort.keysBuffer) return;
         if (this.pendingCapacity > this.capacity) this._allocateList(this.pendingCapacity);
 
@@ -539,6 +553,7 @@ export class SplatTileRenderer extends Renderer {
         this.listStats = null;
         this.bindGroups = null;
         this.drawable = null;
+        this.failedDrawable = null;
     }
 
     _releaseSizeState() {
