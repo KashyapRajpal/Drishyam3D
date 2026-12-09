@@ -41,7 +41,13 @@ export function buildEffectCatalog(shaderSources = {}, onError = () => {}) {
     return catalog;
 }
 
-/** Catalog as exposed to the UI: no shader source. */
+/** Catalog as exposed to the UI: no shader source, and params copied so callers cannot edit the chain's catalog. */
 export function describeCatalog(catalog) {
-    return catalog.map(({ id, label, params, passes, requiresDepth }) => ({ id, label, params, passes, requiresDepth }));
+    return catalog.map(({ id, label, params, passes, requiresDepth }) => ({
+        id,
+        label,
+        params: params.map((param) => ({ ...param })),
+        passes,
+        requiresDepth,
+    }));
 }

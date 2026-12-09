@@ -4,7 +4,9 @@ import {
   EFFECT_HEADER_FIELDS,
   EFFECT_HEADER_FLOATS,
   coerceParamValue,
+  effectUniformFloats,
   packEffectParams,
+  packEffectParamsInto,
   parseEffectPragmas,
   parseWgslParamsStruct,
 } from '../scripts/engine/post/effect-pragmas.js';
@@ -15,7 +17,7 @@ import {
   linearizeDepth,
 } from '../scripts/engine/post/gaussian.js';
 import { createPerspectiveMatrix } from '../scripts/engine/matrix.js';
-import { SHIPPED_EFFECTS, buildEffectCatalog } from '../scripts/engine/post/effect-catalog.js';
+import { SHIPPED_EFFECTS, buildEffectCatalog, describeCatalog } from '../scripts/engine/post/effect-catalog.js';
 import { PostChain, planPasses } from '../scripts/engine/post/post-chain.js';
 
 const shaderDir = path.join(__dirname, '..', 'assets', 'shaders');
@@ -85,6 +87,16 @@ describe('packEffectParams', () => {
     const out = packEffectParams(params, { a: 99, n: 2.6 });
     expect(Array.from(out.slice(8, 11))).toEqual([2, 3, 0]);
     expect(coerceParamValue(params[1], NaN)).toBe(3);
+  });
+
+  test('packEffectParamsInto fills a reused array identically and zeroes stale padding', () => {
+    const header = { texelX: 0.5, texelY: 0.25, dirX: 0, dirY: 1, near: 0.1, far: 50, width: 4, height: 8 };
+    const values = { a: 1.5, n: 7, b: true };
+    const out = new Float32Array(effectUniformFloats(params)).fill(9);
+    expect(packEffectParamsInto(out, params, values, header)).toBe(out);
+    expect(effectUniformFloats(params)).toBe(12);
+    expect(out).toEqual(packEffectParams(params, values, header));
+    expect(out[11]).toBe(0);
   });
 });
 
@@ -200,7 +212,7 @@ describe('planPasses / PostChain', () => {
       createRenderPipeline: jest.fn(() => ({ getBindGroupLayout: () => ({}) })),
       createBuffer: jest.fn(({ size }) => ({ size, destroy: jest.fn() })),
       createBindGroup: jest.fn(({ entries }) => ({ entries })),
-      createTexture: jest.fn(() => { const id = log.textures.length; const t = { createView: () => ({ t: id }), destroy: jest.fn() }; log.textures.push(t); return t; }),
+      createTexture: jest.fn(() => { const id = log.textures.length; const t = { createView: jest.fn(() => ({ t: id })), destroy: jest.fn() }; log.textures.push(t); return t; }),
       queue: { writeBuffer: jest.fn((b, o, d) => log.writes.push(d)) },
     };
     const encoder = { beginRenderPass: jest.fn((d) => { log.passes.push(d); return pass; }) };
@@ -263,5 +275,155 @@ describe('planPasses / PostChain', () => {
     chain.setStack([{ id: 'blur', enabled: true, params: {} }]);
     expect(chain.record(encoder, { sourceView: 's', depthView: null, targetView: 't', width: 8, height: 8, near: 1, far: 9 })).toBe(false);
     spy.mockRestore();
+  });
+
+  /** GPU object creations and uploads so far, for before/after comparisons. */
+  function counts(device) {
+    return {
+      bindGroups: device.createBindGroup.mock.calls.length,
+      textures: device.createTexture.mock.calls.length,
+      views: device.createTexture.mock.results.reduce((n, r) => n + r.value.createView.mock.calls.length, 0),
+      buffers: device.createBuffer.mock.calls.length,
+      pipelines: device.createRenderPipeline.mock.calls.length,
+      writes: device.queue.writeBuffer.mock.calls.length,
+    };
+  }
+
+  const blurOnly = (radius = 5) => [{ id: 'blur', enabled: true, params: { radius } }];
+  const frameArgs = { sourceView: 'src', depthView: null, width: 64, height: 32, near: 0.1, far: 100 };
+
+  test('an unchanged stack creates no GPU objects after warm-up; each frame still draws to its own target', () => {
+    const { device, encoder, log } = fakeDevice();
+    const chain = new PostChain(device, 'bgra8unorm');
+    chain.setCatalog(catalog);
+    chain.setStack([{ id: 'blur', enabled: true, params: { radius: 5 } }, { id: 'dof', enabled: true, params: {} }]);
+    const record = (targetView) => chain.record(encoder, { ...frameArgs, depthView: 'depth', targetView });
+    expect(record({ swap: 0 })).toBe(true);
+    const warm = counts(device);
+    expect(warm.bindGroups).toBe(3);
+    for (let i = 1; i <= 4; i++) {
+      const target = { swap: i };
+      expect(record(target)).toBe(true);
+      expect(log.passes[log.passes.length - 1].colorAttachments[0].view).toBe(target);
+    }
+    expect(counts(device)).toEqual(warm);
+  });
+
+  test('a parameter change re-uploads uniforms but keeps every bind group', () => {
+    const { device, encoder, log } = fakeDevice();
+    const chain = new PostChain(device, 'bgra8unorm');
+    chain.setCatalog(catalog);
+    chain.setStack(blurOnly(5));
+    chain.record(encoder, { ...frameArgs, targetView: 'swap' });
+    const warm = counts(device);
+    chain.setStack(blurOnly(9));
+    chain.record(encoder, { ...frameArgs, targetView: 'swap' });
+    expect(counts(device)).toEqual({ ...warm, writes: warm.writes + 2 });
+    expect(log.writes[log.writes.length - 1][EFFECT_HEADER_FLOATS]).toBe(9);
+  });
+
+  test('a resize recreates the ping-pong views and rebuilds only the bind group that reads them', () => {
+    const { device, encoder, log } = fakeDevice();
+    const chain = new PostChain(device, 'bgra8unorm');
+    chain.setCatalog(catalog);
+    chain.setStack(blurOnly());
+    chain.record(encoder, { ...frameArgs, targetView: 'swap' });
+    const warm = counts(device);
+    chain.record(encoder, { ...frameArgs, width: 128, height: 64, targetView: 'swap' });
+    expect(counts(device)).toEqual({
+      ...warm,
+      textures: warm.textures + 2,
+      views: warm.views + 2,
+      bindGroups: warm.bindGroups + 1,
+      writes: warm.writes + 2,
+    });
+    expect(log.writes[log.writes.length - 1][6]).toBe(128);
+  });
+
+  test('a new source view rebuilds only the first pass bind group', () => {
+    const { device, encoder } = fakeDevice();
+    const chain = new PostChain(device, 'bgra8unorm');
+    chain.setCatalog(catalog);
+    chain.setStack(blurOnly());
+    chain.record(encoder, { ...frameArgs, targetView: 'swap' });
+    const warm = counts(device);
+    chain.record(encoder, { ...frameArgs, sourceView: 'src2', targetView: 'swap' });
+    expect(counts(device)).toEqual({ ...warm, bindGroups: warm.bindGroups + 1 });
+  });
+
+  test('a new depth view rebuilds only passes that bind depth', () => {
+    const { device, encoder } = fakeDevice();
+    const chain = new PostChain(device, 'bgra8unorm');
+    chain.setCatalog(catalog);
+    chain.setStack([{ id: 'dof', enabled: true, params: {} }]);
+    chain.record(encoder, { ...frameArgs, depthView: 'd1', targetView: 'swap' });
+    const warm = counts(device);
+    chain.record(encoder, { ...frameArgs, depthView: 'd2', targetView: 'swap' });
+    expect(counts(device)).toEqual({ ...warm, bindGroups: warm.bindGroups + 1, writes: warm.writes });
+    chain.setStack(blurOnly());
+    chain.record(encoder, { ...frameArgs, depthView: 'd3', targetView: 'swap' });
+    const blurWarm = counts(device);
+    chain.record(encoder, { ...frameArgs, depthView: 'd4', targetView: 'swap' });
+    expect(counts(device)).toEqual(blurWarm);
+  });
+
+  test('a stack change to a different effect rebuilds the slot whose pipeline changed', () => {
+    const { device, encoder } = fakeDevice();
+    const chain = new PostChain(device, 'bgra8unorm');
+    chain.setCatalog(catalog);
+    chain.setStack(blurOnly());
+    chain.record(encoder, { ...frameArgs, targetView: 'swap' });
+    const warm = counts(device);
+    chain.setStack([{ id: 'dof', enabled: true, params: {} }]);
+    chain.record(encoder, { ...frameArgs, depthView: 'depth', targetView: 'swap' });
+    // dof compiles its pipeline on first use; the single slot is rebuilt, no ping-pong.
+    expect(counts(device)).toEqual({ ...warm, pipelines: warm.pipelines + 1, bindGroups: warm.bindGroups + 1, writes: warm.writes + 1 });
+    expect(device.createBindGroup.mock.calls.at(-1)[0].entries).toHaveLength(3);
+  });
+
+  test('a new catalog recompiles pipelines and rebuilds every bind group and upload', () => {
+    const { device, encoder } = fakeDevice();
+    const chain = new PostChain(device, 'bgra8unorm');
+    chain.setCatalog(catalog);
+    chain.setStack(blurOnly());
+    chain.record(encoder, { ...frameArgs, targetView: 'swap' });
+    const warm = counts(device);
+    chain.setCatalog(catalog);
+    chain.record(encoder, { ...frameArgs, targetView: 'swap' });
+    expect(counts(device)).toEqual({ ...warm, pipelines: warm.pipelines + 1, bindGroups: warm.bindGroups + 2, writes: warm.writes + 2 });
+  });
+
+  test('the usable plan is memoised per depth availability', () => {
+    const { device } = fakeDevice();
+    const chain = new PostChain(device, 'bgra8unorm');
+    chain.setCatalog(catalog);
+    chain.setStack([{ id: 'dof', enabled: true, params: {} }]);
+    expect(chain.isActive({ hasDepth: false })).toBe(false);
+    expect(chain.isActive({ hasDepth: true })).toBe(true);
+    expect(chain.isActive({ hasDepth: false })).toBe(false);
+    expect(chain.isActive({ hasDepth: true })).toBe(true);
+  });
+
+  test('setStack copies its input: later caller mutation does not reach the recorded passes', () => {
+    const { device, encoder, log } = fakeDevice();
+    const chain = new PostChain(device, 'bgra8unorm');
+    chain.setCatalog(catalog);
+    const stack = blurOnly(5);
+    chain.setStack(stack);
+    stack[0].enabled = false;
+    stack[0].params.radius = 20;
+    expect(chain.record(encoder, { ...frameArgs, targetView: 'swap' })).toBe(true);
+    expect(log.passes).toHaveLength(2);
+    expect(log.writes[0][EFFECT_HEADER_FLOATS]).toBe(5);
+  });
+
+  test('describeCatalog returns copies that cannot change the catalog the chain uses', () => {
+    const before = JSON.stringify(catalog);
+    const described = describeCatalog(catalog);
+    described[0].params[0].default = 99;
+    described[0].params.push({ name: 'extra' });
+    described[0].label = 'changed';
+    expect(JSON.stringify(catalog)).toBe(before);
+    expect(describeCatalog(catalog)[0].params[0].default).toBe(catalog[0].params[0].default);
   });
 });

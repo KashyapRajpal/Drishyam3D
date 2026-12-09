@@ -117,6 +117,38 @@ export function coerceParamValue(param, value) {
     return Math.min(param.max, Math.max(param.min, v));
 }
 
+/** Padded float count of an effect's uniform block (header + params, a 16-byte multiple). */
+export function effectUniformFloats(params) {
+    return Math.ceil((EFFECT_HEADER_FLOATS + params.length) / 4) * 4;
+}
+
+/**
+ * Packs header + params into `out` without allocating, zeroing the padding first.
+ * The renderer packs into a per-pass scratch array; writeBuffer copies it, so the
+ * scratch can be reused on the next write.
+ *
+ * @param {Float32Array} out  length from effectUniformFloats(params)
+ * @param {Array} params  parsed params (pragma order)
+ * @param {Object} values name -> value; missing names use the default
+ * @param {{texelX?:number,texelY?:number,dirX?:number,dirY?:number,near?:number,far?:number,width?:number,height?:number}} [header]
+ * @returns {Float32Array} `out`
+ */
+export function packEffectParamsInto(out, params, values = {}, header = {}) {
+    out.fill(0);
+    out[0] = header.texelX ?? 0;
+    out[1] = header.texelY ?? 0;
+    out[2] = header.dirX ?? 1;
+    out[3] = header.dirY ?? 0;
+    out[4] = header.near ?? 0.1;
+    out[5] = header.far ?? 100;
+    out[6] = header.width ?? 0;
+    out[7] = header.height ?? 0;
+    params.forEach((param, i) => {
+        out[EFFECT_HEADER_FLOATS + i] = coerceParamValue(param, values?.[param.name] ?? param.default);
+    });
+    return out;
+}
+
 /**
  * Packs header + params into the effect's uniform block.
  *
@@ -130,20 +162,7 @@ export function coerceParamValue(param, value) {
  * @returns {Float32Array} length padded to a multiple of 4 floats (16 bytes)
  */
 export function packEffectParams(params, values = {}, header = {}) {
-    const floats = EFFECT_HEADER_FLOATS + params.length;
-    const out = new Float32Array(Math.ceil(floats / 4) * 4);
-    out[0] = header.texelX ?? 0;
-    out[1] = header.texelY ?? 0;
-    out[2] = header.dirX ?? 1;
-    out[3] = header.dirY ?? 0;
-    out[4] = header.near ?? 0.1;
-    out[5] = header.far ?? 100;
-    out[6] = header.width ?? 0;
-    out[7] = header.height ?? 0;
-    params.forEach((param, i) => {
-        out[EFFECT_HEADER_FLOATS + i] = coerceParamValue(param, values?.[param.name] ?? param.default);
-    });
-    return out;
+    return packEffectParamsInto(new Float32Array(effectUniformFloats(params)), params, values, header);
 }
 
 /** Reads `struct Params { ... }` fields ({ name, type }) in declaration order, or null. */
