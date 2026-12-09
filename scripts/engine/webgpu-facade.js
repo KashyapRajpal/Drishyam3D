@@ -13,6 +13,7 @@ import {
     createShStorageBuffer,
     packShCoeffs,
     fitShDegree,
+    withSplatSh,
 } from './splat-helpers.js';
 import { createWebGPUScene } from './webgpu-scene.js';
 import { buildAccelerationStructures, updateAccelerationStructures } from './raytracing/acceleration/acceleration-structure.js';
@@ -389,7 +390,7 @@ export async function initWebGPUEngine({ canvas, shaderSources, scriptSource, on
     setShaders(shaderSources.wgsl);
     if (shaderSources.splatWgsl && shaderSources.splatSortWgsl) {
         scene.setSplatShaders(
-            shaderSources.splatWgsl,
+            withSplatSh(shaderSources.splatWgsl, shaderSources.splatShWgsl),
             shaderSources.splatSortWgsl,
             shaderSources.splatCullWgsl,
             shaderSources.splatRadixWgsl,

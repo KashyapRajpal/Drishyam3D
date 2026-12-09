@@ -225,7 +225,7 @@ export function TopMenuBar({
                     ] },
                     { axis: 'Render', value: splatRenderMode, set: setSplatRenderMode, opts: [
                         { k: 'instanced', l: 'Instanced' },
-                        { k: 'tile', l: 'Tile' },
+                        { k: 'tile', l: 'Tile', soon: true }, // compute tile renderer in progress
                     ] },
                   ].map((row) => (
                     <div key={row.axis} className="splat-matrix-row">

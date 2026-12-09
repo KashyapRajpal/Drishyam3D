@@ -203,3 +203,32 @@ describe('WebGPU scene ray tracing registry', () => {
     expect(ray.releaseDrawable).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('WebGPU scene splat drawable release', () => {
+  beforeEach(() => {
+    global.requestAnimationFrame = jest.fn(() => 1);
+  });
+
+  test.each(['instanced', 'tile'])('replacing a splat frees it through both splat renderers (%s active)', (mode) => {
+    const { scene, splat, tile } = setup();
+    scene.setSplatRenderMode(mode);
+    const splatDrawable = { kind: 'splat', count: 4 };
+    scene.loadGeometry(splatDrawable);
+    scene.loadGeometry({ kind: 'mesh', vertexCount: 3 });
+
+    // The instanced renderer owns the drawable's GPU buffers; releasing only the
+    // active (tile) renderer used to leak them.
+    expect(splat.releaseDrawable).toHaveBeenCalledWith(splatDrawable);
+    expect(tile.releaseDrawable).toHaveBeenCalledWith(splatDrawable);
+  });
+
+  test('destroy frees an active splat through both splat renderers', () => {
+    const { scene, splat, tile } = setup();
+    scene.setSplatRenderMode('tile');
+    const splatDrawable = { kind: 'splat', count: 4 };
+    scene.loadGeometry(splatDrawable);
+    scene.destroy();
+    expect(splat.releaseDrawable).toHaveBeenCalledWith(splatDrawable);
+    expect(tile.releaseDrawable).toHaveBeenCalledWith(splatDrawable);
+  });
+});

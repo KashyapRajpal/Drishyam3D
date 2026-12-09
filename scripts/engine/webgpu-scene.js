@@ -64,14 +64,28 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
         return renderMode === 'raytrace-gpu' ? rayDrawable : rasterDrawable;
     }
 
+    /**
+     * Frees a raster drawable through every renderer that may hold state for it,
+     * not just the active one. Splats go through both splat renderers: the
+     * instanced one owns the drawable's storage/SH buffers and its sort buffers,
+     * so releasing only the active renderer (Tile) used to leak all of them.
+     */
+    function releaseRasterDrawable(drawable) {
+        const kind = drawable.kind ?? 'mesh';
+        if (kind === 'splat') {
+            splatTileRenderer.releaseDrawable(drawable);
+            splatRenderer.releaseDrawable(drawable);
+            return;
+        }
+        rendererFor(drawable, 'raster')?.releaseDrawable(drawable);
+        if (kind === 'mesh') hybridShadowRenderer.releaseDrawable(drawable);
+    }
+
     function setRasterDrawable(next) {
         if (next === rasterDrawable) return;
         const previous = rasterDrawable;
         rasterDrawable = next;
-        if (previous) {
-            rendererFor(previous, 'raster')?.releaseDrawable(previous);
-            if ((previous.kind ?? 'mesh') === 'mesh') hybridShadowRenderer.releaseDrawable(previous);
-        }
+        if (previous) releaseRasterDrawable(previous);
         if (renderMode !== 'raytrace-gpu') rendererFor(rasterDrawable, renderMode)?.prepare(rasterDrawable);
         forceUpdate({ reinitScript: true });
     }
@@ -478,10 +492,7 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
             destroyed = true;
             active = false;
             paused = true;
-            if (rasterDrawable) {
-                rendererFor(rasterDrawable, 'raster')?.releaseDrawable(rasterDrawable);
-                if ((rasterDrawable.kind ?? 'mesh') === 'mesh') hybridShadowRenderer.releaseDrawable(rasterDrawable);
-            }
+            if (rasterDrawable) releaseRasterDrawable(rasterDrawable);
             if (rayDrawable) rayTraceRenderer.releaseDrawable(rayDrawable);
             meshRenderer.destroy();
             splatRenderer.destroy();

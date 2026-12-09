@@ -175,6 +175,18 @@ export function createSortBuffers(device, count) {
 }
 
 /**
+ * Appends the shared SH evaluator (splat-sh.wgsl) to a splat shader. WGSL has
+ * no #include, so every colour-shading splat pass is composed through here —
+ * the instanced and tile paths then evaluate SH from one source of truth.
+ * @param {string} wgslSource shader that declares `shCoeffs` and calls evalSh()
+ * @param {string} shWgsl     splat-sh.wgsl
+ */
+export function withSplatSh(wgslSource, shWgsl) {
+    if (!shWgsl) throw new Error('splat-sh.wgsl source is required to build splat shaders.');
+    return `${wgslSource}\n${shWgsl}`;
+}
+
+/**
  * Render pipeline for full Gaussian splatting: instanced triangle-strip quads
  * with premultiplied alpha-over blending and no depth.
  */

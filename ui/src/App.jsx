@@ -10,6 +10,7 @@ import defaultVert from '@assets/shaders/default.vert?raw'
 import defaultFrag from '@assets/shaders/default.frag?raw'
 import defaultWgsl from '@assets/shaders/default.wgsl?raw'
 import splatWgsl from '@assets/shaders/splat.wgsl?raw'
+import splatShWgsl from '@assets/shaders/splat-sh.wgsl?raw'
 import splatSortWgsl from '@assets/shaders/splat-sort.wgsl?raw'
 import blitWgsl from '@assets/shaders/blit.wgsl?raw'
 import tileRenderWgsl from '@assets/shaders/splat-tile-render.wgsl?raw'
@@ -229,6 +230,7 @@ export default function App() {
         ? {
             wgsl: fileContents[defaultWgslPath] ?? defaultWgsl,
             splatWgsl,
+            splatShWgsl,
             splatSortWgsl,
             blitWgsl,
             tileRenderWgsl,
@@ -783,7 +785,6 @@ export default function App() {
     { id: 'splat-reduct-none', label: 'Splat Culling: None', category: 'Splatting', run: () => setSplatReduction('none') },
     { id: 'splat-reduct-culled', label: 'Splat Culling: Frustum / Grid Culled', category: 'Splatting', run: () => setSplatReduction('culled') },
     { id: 'splat-render-instanced', label: 'Splat Renderer: Instanced Quads', category: 'Splatting', run: () => setSplatRenderMode('instanced') },
-    { id: 'splat-render-tile', label: 'Splat Renderer: Tile-Based Compute', category: 'Splatting', run: () => setSplatRenderMode('tile') },
     { id: 'splat-sh-0', label: 'Splat Spherical Harmonics: Degree 0 (Diffuse)', category: 'Splatting', run: () => setShDegree(0) },
     { id: 'splat-sh-1', label: 'Splat Spherical Harmonics: Degree 1 (First-Order)', category: 'Splatting', run: () => setShDegree(1) },
     { id: 'splat-sh-2', label: 'Splat Spherical Harmonics: Degree 2 (Second-Order)', category: 'Splatting', run: () => setShDegree(2) },
