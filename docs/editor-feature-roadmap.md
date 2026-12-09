@@ -12,14 +12,14 @@ Comprehensive architecture and delivery roadmap for **Drishyam3D** — tracking 
 | **Phase 1** | **Local File System Access API** | ✅ Completed | Native `Cmd+O` / `Cmd+S` disk save/load for WGSL/GLSL shaders and JS scene scripts. |
 | **Phase 2** | **Texture & Logo Mapping** | ✅ Completed | Drishyam3D logo mapping across 3D primitives; single-texture upload support. |
 | **Phase 3** | **Ray Tracing & Hybrid Shadows** | ✅ Completed | CPU/GPU Progressive Path Tracing (Cornell Box) + Real-time Hybrid Ray-Traced Shadows. |
-| **Phase 3a**| **3D Gaussian Splatting (3DGS)** | ✅ Completed | Neural `.ply` ingestion, WebGPU on-GPU bitonic depth sorting, alpha blending. |
-| **Phase 3b**| **Split-Screen Compare Slider** | ✅ Completed | Interactive wipe divider overlay (`CompareSlider.jsx`) for before/after comparison. |
+| **Phase 3a**| **3D Gaussian Splatting (3DGS)** | ✅ Completed | Neural `.ply` ingestion, pluggable GPU depth ordering (bitonic / radix sort, frustum culling), SH degree 0–3, alpha blending. |
+| **Phase 3b**| **Split-Screen Compare Slider** | ❌ Removed | Scaffolding removed during UI modernization; may return with the post-processing before/after view. |
 | **Phase 3c**| **UI Modernization & Dual Modes** | ✅ Completed | Minimal View Mode (floating glass HUD) + Studio Edit Mode (tabbed CodeMirror IDE). |
 | **Phase 3d**| **Automated Doc & Screenshot System**| ✅ Completed | Headless WebGPU Playwright screenshot runner & automated README sync (`npm run docs:screenshots`). |
 | **Phase 6a**| **Textured & Colored PLY Mesh Loader**| ✅ Completed | Header inspection for 3DGS vs mesh, Artec UV indexing, uint32 index buffer support. |
 | **Phase 4** | **Post-Processing Effects SDK** | ⏳ Next Up | Offscreen FBO pipeline, shader-pass authoring, Gaussian Blur & Depth of Field (DoF). |
 | **Phase 5** | **Multi-Texture PBR Materials** | 📅 Planned | Albedo, Normal, Roughness, Metallic texture slots with PBR WGSL/GLSL shaders. |
-| **Phase 6b**| **Binary glTF (.glb) & Niantic .spz** | 📅 Planned | In-memory 12-byte chunk reader for `.glb` and gzip decompression for `.spz` neural splats. |
+| **Phase 6b**| **Niantic .spz Splats** | 📅 Planned | Gzip decompression and parsing of compressed `.spz` neural splats. (Binary glTF `.glb` import already ships.) |
 | **Phase 7** | **Camera Orbit Animation & 4K Recording**| 📅 Planned | Spline-based camera paths and high-res WebM canvas export. |
 
 ---
@@ -37,7 +37,7 @@ Comprehensive architecture and delivery roadmap for **Drishyam3D** — tracking 
 - **Acceleration Structures**: Built-in BLAS and TLAS builders with SAH/BVH acceleration.
 
 ### 3. Neural 3D Gaussian Splatting
-- **GPU Compute Bitonic Sort**: Parallel per-frame depth sorting on WebGPU compute shaders.
+- **Pluggable GPU Ordering**: Per-frame depth sorting on WebGPU compute shaders with a runtime sort/reduction matrix — bitonic (exact reference) or radix sort, with optional frustum culling and GPU timing. See [splat-ordering.md](splat-ordering.md).
 - **Spherical Harmonics**: View-dependent color representation (degrees 0–3) with premultiplied alpha blending.
 
 ### 4. Automated Screenshot & Docs Synchronizer
@@ -58,8 +58,7 @@ Comprehensive architecture and delivery roadmap for **Drishyam3D** — tracking 
 - **Expanded Texture Slots**: 4 distinct material channels (Albedo, Normal, Roughness, ORM).
 - **PBR Pipeline**: Physically-based rendering in WGSL and GLSL with environment map support.
 
-### Phase 6b — Expanded Neural & Mesh Containers
-- **Binary glTF (`.glb`)**: Chunk parser for single-file models with embedded textures.
+### Phase 6b — Compressed Neural Splats
 - **Niantic `.spz`**: Compressed Gaussian splat decompression via `DecompressionStream('gzip')`.
 
 ### Phase 7 — Cinematic Camera & Recording

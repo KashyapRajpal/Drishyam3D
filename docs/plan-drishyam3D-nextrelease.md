@@ -1,5 +1,7 @@
 ## Plan: Drishyam3D Next Major Release
 
+> **Status (September 2026): historical.** This plan predates the ray-tracing, splat-ordering and UI-modernization work. Most items in the April 2026 findings below are resolved (scene-local WebGPU drawable state, renderer cleanup in `destroy()`, texture fetch status checks, backend-agnostic glTF upload via `gltf-upload.js`, and WebGPU test coverage). The authoritative, current roadmap is **[editor-feature-roadmap.md](editor-feature-roadmap.md)**. The workflow items (multi-object scenes, material inspector, shader presets, scene save/load) remain unscheduled.
+
 Deliver a technical-artist-focused major release over a quarter by prioritizing practical scene authoring workflows (materials, shader presets, save/load), reaching WebGPU parity for core assets (cube, sphere, glTF), and shipping a basic Gaussian splat viewer. Keep neural rendering out of scope for this release except for architecture placeholders.
 
 ## Refinement Pass: WebGPU Implementation Scrutiny (April 2026)

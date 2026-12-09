@@ -12,8 +12,8 @@ Drishyam3D is a lightweight, browser-based 3D scene editor built with **WebGPU**
 *   **CPU and GPU Path Tracing**: Render the procedural Cornell Box or retained glTF geometry progressively, with live SPP, bounce, sampling, pause, and reset controls.
 *   **Hybrid Ray-Traced Shadows**: Keep WebGPU raster primary visibility while tracing real-time hard shadows for glTF objects, with directional/point light controls and BLAS/TLAS timing stats.
 *   **Triangle-Based Rendering**: Render meshes, glTF models, and procedural shapes with full shader control.
-*   **3D Gaussian Splatting**: Load and render `.ply` scenes captured with neural rendering techniques. Includes GPU-accelerated bitonic depth sorting and optional debug visualization modes.
-*   **Flexible Model Import**: Import GLTF models from local files (including `.zip` archives or entire directories) or load a sample model directly from the web.
+*   **3D Gaussian Splatting**: Load and render `.ply` scenes captured with neural rendering techniques. Includes GPU depth ordering with selectable bitonic or radix sort, frustum culling, spherical-harmonics degree control, and debug visualization modes.
+*   **Flexible Model Import**: Import glTF models (`.gltf` or binary `.glb`) from local files, `.zip` archives, or entire directories, or load a sample model directly from the web.
 *   **Custom GLTF Parser**: A built-in, simplified GLTF 2.0 parser handles common model structures.
 *   **Dual-Panel Code Editor**:
     *   Edit **Shaders** (GLSL for WebGL, WGSL for WebGPU) to control the appearance of objects.
@@ -127,14 +127,14 @@ See [**`docs/editor-feature-roadmap.md`**](docs/editor-feature-roadmap.md) for d
 | **Phase 0** | **Stats & Diagnostics Overlay** | ✅ Completed |
 | **Phase 1** | **Local File System Access API** (`⌘O`, `⌘S`) | ✅ Completed |
 | **Phase 2** | **Texture & Logo Mapping** | ✅ Completed |
-| **Phase 3a** | **3D Gaussian Splatting** (GPU Bitonic Depth Sorting & Alpha Blending) | ✅ Completed |
-| **Phase 3b** | **Hardware Ray Tracing & Hybrid Shadows** (GPU/CPU Path Tracing + Deferred Ray Occlusion) | ✅ Completed |
+| **Phase 3** | **Ray Tracing & Hybrid Shadows** (GPU/CPU Path Tracing + Deferred Ray Occlusion) | ✅ Completed |
+| **Phase 3a** | **3D Gaussian Splatting** (Bitonic/Radix GPU Ordering, Culling & SH) | ✅ Completed |
 | **Phase 3c** | **UI Modernization & Command Palette** (`⌘K`, Minimal View + Studio Edit) | ✅ Completed |
 | **Phase 3d** | **Automated High-DPI Screenshot & README Sync Pipeline** | ✅ Completed |
 | **Phase 6a** | **Textured & Colored PLY Mesh Loader** | ✅ Completed |
 | **Phase 4** | **Post-Processing Effects SDK** (Offscreen FBOs, Blur, Depth of Field) | ⏳ Next Up |
-| **Phase 5** | **Multi-Texture PBR Materials & Dual-Pass Scissor** | 📅 Planned |
-| **Phase 6b** | **Expanded Neural Containers** (Niantic `.spz`, Binary glTF `.glb`) | 📅 Planned |
+| **Phase 5** | **Multi-Texture PBR Materials** | 📅 Planned |
+| **Phase 6b** | **Compressed Neural Splats** (Niantic `.spz`) | 📅 Planned |
 | **Phase 7** | **Cinematic Camera Orbit & 4K WebM Canvas Recording** | 📅 Planned |
 
 ---
