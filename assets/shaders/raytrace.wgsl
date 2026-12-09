@@ -122,6 +122,11 @@ struct WorldHit {
 @group(1) @binding(0) var previousAccumulation : texture_2d<f32>;
 @group(1) @binding(1) var nextAccumulation : texture_storage_2d<rgba32float, write>;
 
+// Per-invocation ray tally (zero-initialized, one cs_raytrace run per invocation)
+// and the per-workgroup total that cs_raytrace flushes to diagnostics.rayCount.
+var<private> privateRayCount : u32;
+var<workgroup> workgroupRayCount : atomic<u32>;
+
 fn noLocalHit(tMax : f32) -> LocalHit {
     return LocalHit(0u, tMax, INVALID_INDEX, 0u, vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
 }
@@ -303,7 +308,7 @@ fn transformNormal(inverseWorld : mat4x4<f32>, normal : vec3<f32>) -> vec3<f32> 
 }
 
 fn intersectScene(ray : Ray, tMin : f32, tMax : f32, anyHit : bool) -> WorldHit {
-    atomicAdd(&diagnostics.rayCount, 1u);
+    privateRayCount += 1u;
     if ((frame.renderSettings.w & FRAME_FLAG_HAS_TLAS) == 0u) {
         return noWorldHit(tMax);
     }
@@ -491,35 +496,50 @@ fn samplePath(pixel : vec2<u32>, rng : ptr<function, u32>) -> vec3<f32> {
 }
 
 @compute @workgroup_size(8, 8, 1)
-fn cs_raytrace(@builtin(global_invocation_id) invocation : vec3<u32>) {
+fn cs_raytrace(
+    @builtin(global_invocation_id) invocation : vec3<u32>,
+    @builtin(local_invocation_index) localIndex : u32,
+) {
+    privateRayCount = 0u;
+    if (localIndex == 0u) {
+        atomicStore(&workgroupRayCount, 0u);
+    }
+    workgroupBarrier();
     let pixel = invocation.xy;
-    if (pixel.x >= frame.dimensions.x || pixel.y >= frame.dimensions.y) {
-        return;
+    // No early return: every invocation must reach the barriers below.
+    if (pixel.x < frame.dimensions.x && pixel.y < frame.dimensions.y) {
+        let batchSampleCount = min(frame.renderSettings.y, MAX_SAMPLES_PER_FRAME);
+        var batchSampleSum = vec3<f32>(0.0);
+        for (var sampleOffset = 0u; sampleOffset < batchSampleCount; sampleOffset += 1u) {
+            let globalSampleIndex = frame.dimensions.z + sampleOffset;
+            // Shared with pixelSampleSeed() in core/random.js. Do not change one
+            // implementation without updating the deterministic parity contract.
+            var rng = frame.dimensions.w
+                ^ (pixel.x * 0x9e3779b9u)
+                ^ (pixel.y * 0x85ebca6bu)
+                ^ (globalSampleIndex * 0xc2b2ae35u);
+            batchSampleSum += samplePath(pixel, &rng);
+        }
+        let oldSampleCount = frame.dimensions.z;
+        let nextSampleCount = oldSampleCount + batchSampleCount;
+        var average = batchSampleSum / f32(batchSampleCount);
+        if (oldSampleCount > 0u) {
+            let previous = textureLoad(previousAccumulation, vec2<i32>(pixel), 0).xyz;
+            average = (previous * f32(oldSampleCount) + batchSampleSum) / f32(nextSampleCount);
+        }
+        if (hasNonFinite(average) || any(abs(average) >= vec3<f32>(INFINITY_DISTANCE))) {
+            atomicAdd(&diagnostics.nonFiniteCount, 1u);
+            average = vec3<f32>(0.0);
+        }
+        textureStore(nextAccumulation, vec2<i32>(pixel), vec4<f32>(max(average, vec3<f32>(0.0)), 1.0));
     }
-    let batchSampleCount = min(frame.renderSettings.y, MAX_SAMPLES_PER_FRAME);
-    var batchSampleSum = vec3<f32>(0.0);
-    for (var sampleOffset = 0u; sampleOffset < batchSampleCount; sampleOffset += 1u) {
-        let globalSampleIndex = frame.dimensions.z + sampleOffset;
-        // Shared with pixelSampleSeed() in core/random.js. Do not change one
-        // implementation without updating the deterministic parity contract.
-        var rng = frame.dimensions.w
-            ^ (pixel.x * 0x9e3779b9u)
-            ^ (pixel.y * 0x85ebca6bu)
-            ^ (globalSampleIndex * 0xc2b2ae35u);
-        batchSampleSum += samplePath(pixel, &rng);
+    // One global atomic per workgroup instead of one per ray: tally in the
+    // workgroup, then the first invocation adds the total to diagnostics.
+    atomicAdd(&workgroupRayCount, privateRayCount);
+    workgroupBarrier();
+    if (localIndex == 0u) {
+        atomicAdd(&diagnostics.rayCount, atomicLoad(&workgroupRayCount));
     }
-    let oldSampleCount = frame.dimensions.z;
-    let nextSampleCount = oldSampleCount + batchSampleCount;
-    var average = batchSampleSum / f32(batchSampleCount);
-    if (oldSampleCount > 0u) {
-        let previous = textureLoad(previousAccumulation, vec2<i32>(pixel), 0).xyz;
-        average = (previous * f32(oldSampleCount) + batchSampleSum) / f32(nextSampleCount);
-    }
-    if (hasNonFinite(average) || any(abs(average) >= vec3<f32>(INFINITY_DISTANCE))) {
-        atomicAdd(&diagnostics.nonFiniteCount, 1u);
-        average = vec3<f32>(0.0);
-    }
-    textureStore(nextAccumulation, vec2<i32>(pixel), vec4<f32>(max(average, vec3<f32>(0.0)), 1.0));
 }
 
 // === RAYTRACE DISPLAY SHADER ===
