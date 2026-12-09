@@ -16,7 +16,10 @@ import { SplatRenderer } from './renderers/splat-renderer.js';
 import { SplatTileRenderer } from './renderers/splat-tile-renderer.js';
 import { RayTraceRenderer } from './renderers/raytrace-renderer.js';
 import { HybridShadowRenderer } from './renderers/hybrid-shadow-renderer.js';
+import { createRenderTargetTexture } from './webgpu-helpers.js';
 import { GpuTimer } from './gpu-timer.js';
+import { PostChain } from './post/post-chain.js';
+import { buildEffectCatalog, describeCatalog } from './post/effect-catalog.js';
 
 export function createWebGPUScene(device, context, format, canvas, camera) {
     let rasterDrawable = null;
@@ -43,6 +46,12 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
     const splatTileRenderer = new SplatTileRenderer(device, format);
     const rayTraceRenderer = new RayTraceRenderer(device, format);
     const hybridShadowRenderer = new HybridShadowRenderer(device, format);
+    // Post-processing (raster mode only): scene renders into `postColor`, then
+    // the chain writes the swapchain. Absent/inactive => the original direct path.
+    const postChain = new PostChain(device, format);
+    let postCatalog = [];
+    let postColor = null;
+    let postColorSize = [0, 0];
     let rayShaderReady = false;
     let hybridShadersReady = false;
     let hybridShadowReady = false;
@@ -118,6 +127,19 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
                 alphaMode: 'premultiplied',
             });
         }
+    }
+
+    function ensurePostColor(width, height) {
+        if (postColor && postColorSize[0] === width && postColorSize[1] === height) return;
+        postColor?.destroy();
+        postColor = createRenderTargetTexture(device, width, height, format);
+        postColorSize = [width, height];
+    }
+
+    function releasePostColor() {
+        postColor?.destroy();
+        postColor = null;
+        postColorSize = [0, 0];
     }
 
     function forceUpdate({ reinitScript = false } = {}) {
@@ -202,10 +224,16 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
 
         const encoder = device.createCommandEncoder();
         const targetView = context.getCurrentTexture().createView();
+        // Only splat/mesh raster output goes through post; ray modes own their
+        // own accumulation and compositing.
+        const usePost = renderMode === 'raster'
+            && postChain.isActive({ hasDepth: renderer === meshRenderer });
+        if (usePost) ensurePostColor(width, height);
+        else if (postColor) releasePostColor();
         const frame = {
             device,
             encoder,
-            targetView,
+            targetView: usePost ? postColor.createView() : targetView,
             camera,
             viewMatrix,
             projectionMatrix,
@@ -217,6 +245,20 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
         };
 
         renderer.record(frame, current);
+
+        if (usePost) {
+            // Depth is read after record(), which may have (re)allocated it. Splat
+            // renderers write none, so DoF is skipped for them.
+            postChain.record(encoder, {
+                sourceView: frame.targetView,
+                depthView: renderer === meshRenderer ? meshRenderer.getDepthView() : null,
+                targetView,
+                width,
+                height,
+                near: zNear,
+                far: zFar,
+            });
+        }
 
         gpuTimer.resolve(encoder);
         device.queue.submit([encoder.finish()]);
@@ -347,6 +389,21 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
             hybridShadowRenderer.setLight(light);
             forceUpdate();
         },
+
+        /** Installs the effect shaders (id -> WGSL) parsed into the catalog. */
+        setPostEffectSources(shaderSources, onError) {
+            postCatalog = buildEffectCatalog(shaderSources, onError);
+            postChain.setCatalog(postCatalog);
+            forceUpdate();
+        },
+
+        /** @param {Array<{id:string,enabled:boolean,params?:Object}>} stack in execution order */
+        setPostEffects(stack) {
+            postChain.setStack(stack);
+            forceUpdate();
+        },
+
+        getPostEffectCatalog: () => describeCatalog(postCatalog),
 
         setRenderMode(nextMode) {
             if (nextMode !== 'raster' && nextMode !== 'raytrace-gpu' && nextMode !== 'hybrid-shadows') {
@@ -514,6 +571,8 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
             rayTraceRenderer.destroy();
             hybridShadowRenderer.destroy();
             gpuTimer.destroy();
+            postChain.destroy();
+            releasePostColor();
             rasterDrawable = null;
             rayDrawable = null;
         },

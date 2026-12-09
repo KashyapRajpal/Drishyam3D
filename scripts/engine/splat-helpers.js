@@ -9,6 +9,7 @@
  */
 
 import { SH_REST_PER_CHANNEL } from './ply-loader.js';
+import { composeWgsl } from './webgpu-helpers.js';
 
 // Floats per splat in the packed storage layout (64 bytes, std-friendly).
 //   [0..2] position xyz, [3] pad
@@ -183,7 +184,7 @@ export function createSortBuffers(device, count) {
  */
 export function withSplatSh(wgslSource, shWgsl) {
     if (!shWgsl) throw new Error('splat-sh.wgsl source is required to build splat shaders.');
-    return `${wgslSource}\n${shWgsl}`;
+    return composeWgsl(wgslSource, shWgsl);
 }
 
 /**

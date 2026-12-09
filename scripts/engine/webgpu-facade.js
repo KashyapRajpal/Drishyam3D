@@ -7,7 +7,17 @@
 import { Camera } from './camera.js';
 import { compileUserScript } from './script-runtime.js';
 import { generateCubeData, generateSphereData, resolveTextureUrl } from './geometry.js';
-import { initWebGPU, createRenderPipeline, createVertexBuffer, createIndexBuffer, createTextureFromUrl, createTextureFromImageBitmap } from './webgpu-helpers.js';
+import {
+    initWebGPU,
+    createRenderPipeline,
+    createVertexBuffer,
+    createIndexBuffer,
+    createTextureFromUrl,
+    createTextureFromImageBitmap,
+    normalizePowerPreference,
+    composeWgsl,
+    formatAdapterLabel,
+} from './webgpu-helpers.js';
 import {
     createSplatStorageBuffer,
     createShStorageBuffer,
@@ -113,7 +123,7 @@ export function createWebGPUGeometryFactory(device, textureUrl) {
     };
 }
 
-export async function initWebGPUEngine({ canvas, shaderSources, scriptSource, onError }) {
+export async function initWebGPUEngine({ canvas, shaderSources, scriptSource, onError, powerPreference }) {
     const errorHandler = onError || ((err) => console.error(err));
 
     if (!canvas) {
@@ -121,15 +131,17 @@ export async function initWebGPUEngine({ canvas, shaderSources, scriptSource, on
         return null;
     }
 
+    const preference = normalizePowerPreference(powerPreference);
     let gpuContext;
     try {
-        gpuContext = await initWebGPU(canvas);
+        gpuContext = await initWebGPU(canvas, { powerPreference: preference });
     } catch (e) {
         errorHandler(e);
         return null;
     }
 
-    const { device, context, format } = gpuContext;
+    const { device, context, format, adapterInfo } = gpuContext;
+    const adapterLabel = formatAdapterLabel(adapterInfo);
     const camera = new Camera(canvas, [0, 0, 5]);
     const scene  = createWebGPUScene(device, context, format, canvas, camera);
     let rayState = null;
@@ -396,9 +408,19 @@ export async function initWebGPUEngine({ canvas, shaderSources, scriptSource, on
             shaderSources.splatRadixWgsl,
         );
     }
-    if (shaderSources.blitWgsl && shaderSources.tileRenderWgsl) {
+    // Every fullscreen pass (tile blit, post effects) shares one vertex stage.
+    const withFullscreen = (wgsl) => {
+        if (!wgsl) return wgsl;
+        if (!shaderSources.fullscreenTriangleWgsl) {
+            errorHandler(new Error('fullscreen-triangle.wgsl source is required for fullscreen passes.'));
+            return null;
+        }
+        return composeWgsl(wgsl, shaderSources.fullscreenTriangleWgsl);
+    };
+    const blitWgsl = withFullscreen(shaderSources.blitWgsl);
+    if (blitWgsl && shaderSources.tileRenderWgsl) {
         scene.setTileShaders(
-            shaderSources.blitWgsl,
+            blitWgsl,
             withSplatSh(shaderSources.tileRenderWgsl, shaderSources.splatShWgsl),
             shaderSources.splatRadixWgsl,
         );
@@ -427,14 +449,23 @@ export async function initWebGPUEngine({ canvas, shaderSources, scriptSource, on
             errorHandler(error);
         }
     }
+    scene.setPostEffectSources({
+        postBlurWgsl: withFullscreen(shaderSources.postBlurWgsl),
+        postDofWgsl: withFullscreen(shaderSources.postDofWgsl),
+    }, errorHandler);
     setScriptSource(scriptSource);
     scene.start();
 
     return {
         device, scene, camera,
+        adapterInfo, adapterLabel, powerPreference: preference,
         setShaders, setScriptSource,
         loadSplats, setSplatFlipY, loadMesh, setSplatDebugMode, setSplatShDegree, setSplatRenderMode, setSplatReduction, setSplatSort,
         loadRayScene, loadCornellBox, setRenderMode, setRayTracingSettings, setLight,
+        /** Sets the post-processing stack: [{ id, enabled, params: { name: value } }] in run order. */
+        setPostEffects: (stack) => scene.setPostEffects(stack),
+        /** Available effects: [{ id, label, params, passes, requiresDepth }]. */
+        getPostEffectCatalog: () => scene.getPostEffectCatalog(),
         resetAccumulation: () => scene.resetRayAccumulation(),
         getRenderMode: () => scene.getRenderMode(),
         getCapabilities: () => ({
@@ -462,7 +493,7 @@ export async function initWebGPUEngine({ canvas, shaderSources, scriptSource, on
         // Benchmark hook: true end-to-end GPU frame cost, for when fps and
         // timestamp spans can't be trusted (see webgpu-scene.measureFrameCost).
         measureFrameCost: (opts) => scene.measureFrameCost(opts),
-        getStats: () => scene.getStats(),
+        getStats: () => ({ ...(scene.getStats() ?? {}), adapter: adapterLabel }),
         destroy: () => {
             if (destroyed) return;
             destroyed = true;

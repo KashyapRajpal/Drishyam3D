@@ -8,6 +8,9 @@
  * the tile renderer is checked against the instanced renderer (its oracle).
  * Such cases never write goldens. threshold = per-case override of the
  * mismatch fraction.
+ * effects = post-processing stack passed to engine.setPostEffects, e.g.
+ * [{ id: 'blur', enabled: true, params: { radius: 6, sigma: 3 } }]; cases
+ * without it run with the stack empty (the original, direct render path).
  *
  * Edit freely — each case is one golden image. Names must be filesystem-safe.
  */
@@ -39,4 +42,15 @@ export const cases = [
     { name: 'tile-threeq-sh3', rotX: 0.4, rotY: 0.8,         zoom: 5, sh: 3, reduction: 'none', render: 'tile', goldenOf: 'threeq-sh3-none' },
     { name: 'tile-top-sh3',    rotX: 1.1, rotY: 0.0,         zoom: 5, sh: 3, reduction: 'none', render: 'tile', goldenOf: 'top-sh3-none' },
     { name: 'tile-threeq-sh0', rotX: 0.4, rotY: 0.8,         zoom: 5, sh: 0, reduction: 'none', render: 'tile', goldenOf: 'threeq-sh0-none' },
+
+    // --- Post-processing (splats: blur only, no depth) ---
+    // Blur with radius/sigma 0 is an exact copy, so this is the offscreen
+    // colour path itself checked against the direct-render oracle.
+    { name: 'fx-identity-front', rotX: 0.0, rotY: 0.0, zoom: 5, sh: 3, reduction: 'none', goldenOf: 'front-sh3-none',
+      effects: [{ id: 'blur', enabled: true, params: { radius: 0, sigma: 0 } }] },
+    { name: 'fx-blur-front', rotX: 0.0, rotY: 0.0, zoom: 5, sh: 3, reduction: 'none',
+      effects: [{ id: 'blur', enabled: true, params: { radius: 6, sigma: 3 } }] },
+    // Same blur over the tile renderer's output; same tolerance as the other tile cases.
+    { name: 'fx-blur-tile-front', rotX: 0.0, rotY: 0.0, zoom: 5, sh: 3, reduction: 'none', render: 'tile', goldenOf: 'fx-blur-front',
+      effects: [{ id: 'blur', enabled: true, params: { radius: 6, sigma: 3 } }] },
 ];

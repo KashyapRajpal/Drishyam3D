@@ -1,5 +1,6 @@
 import React from 'react'
 import { RAY_SETTING_OPTIONS } from '../ray-control-state.js'
+import { ChoiceRow, SliderRow } from './FormControls.jsx'
 
 const MODES = [
   { value: 'raster', label: 'Raster' },
@@ -16,48 +17,24 @@ function getModeHint(mode, { backend, hasRayScene, hasHybridScene }) {
   return `Switch to ${mode.label}`
 }
 
-function ChoiceRow({ label, value, options, onChange }) {
-  return (
-    <div className="ray-control-row">
-      <span className="ray-control-label">{label}</span>
-      <div className="ray-choice-group">
-        {options.map((option) => (
-          <button
-            key={option}
-            type="button"
-            className={`ray-choice ${value === option ? 'selected' : ''}`}
-            aria-pressed={value === option}
-            onClick={() => onChange(option)}
-          >
-            {option}
-          </button>
-        ))}
-      </div>
-    </div>
-  )
-}
-
 function VectorControl({ label, value, min, max, step, onChange }) {
   return (
     <div className="ray-vector-control">
       <div className="ray-control-caption">{label}</div>
       {['X', 'Y', 'Z'].map((axis, index) => (
-        <label className="ray-slider-row" key={axis}>
-          <span>{axis}</span>
-          <input
-            type="range"
-            min={min}
-            max={max}
-            step={step}
-            value={value[index]}
-            onChange={(event) => {
-              const next = [...value]
-              next[index] = Number(event.target.value)
-              onChange(next)
-            }}
-          />
-          <output>{value[index].toFixed(1)}</output>
-        </label>
+        <SliderRow
+          key={axis}
+          label={axis}
+          value={value[index]}
+          min={min}
+          max={max}
+          step={step}
+          onChange={(component) => {
+            const next = [...value]
+            next[index] = component
+            onChange(next)
+          }}
+        />
       ))}
     </div>
   )
@@ -150,18 +127,15 @@ export function RayTracingControls({
                 options={['directional', 'point']}
                 onChange={(type) => onChangeHybridLight({ type })}
               />
-              <label className="ray-slider-row ray-intensity-row">
-                <span>Intensity</span>
-                <input
-                  type="range"
-                  min="0"
-                  max="5"
-                  step="0.1"
-                  value={hybridLight.intensity}
-                  onChange={(event) => onChangeHybridLight({ intensity: Number(event.target.value) })}
-                />
-                <output>{hybridLight.intensity.toFixed(1)}</output>
-              </label>
+              <SliderRow
+                className="ray-intensity-row"
+                label="Intensity"
+                value={hybridLight.intensity}
+                min={0}
+                max={5}
+                step={0.1}
+                onChange={(intensity) => onChangeHybridLight({ intensity })}
+              />
               {hybridLight.type === 'directional' ? (
                 <VectorControl
                   label="Light direction"

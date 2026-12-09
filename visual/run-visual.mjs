@@ -105,6 +105,8 @@ for (const c of cases) {
         e.setSplatReduction(c.reduction);
         e.setSplatSort(c.sort ?? 'bitonic');
         e.setSplatRenderMode(c.render ?? 'instanced');
+        // Always set (an empty stack when the case has none) so effects never leak between cases.
+        e.setPostEffects(c.effects ?? []);
     }, c);
     await page.waitForTimeout(config.frameMs);
     // A fixed wait is not enough once a frame can take longer than it (the

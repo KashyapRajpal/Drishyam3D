@@ -12,7 +12,7 @@ Drishyam3D is a lightweight, browser-based 3D scene editor built with **WebGPU**
 *   **CPU and GPU Path Tracing**: Render the procedural Cornell Box or retained glTF geometry progressively, with live SPP, bounce, sampling, pause, and reset controls.
 *   **Hybrid Ray-Traced Shadows**: Keep WebGPU raster primary visibility while tracing real-time hard shadows for glTF objects, with directional/point light controls and BLAS/TLAS timing stats.
 *   **Triangle-Based Rendering**: Render meshes, glTF models, and procedural shapes with full shader control.
-*   **3D Gaussian Splatting**: Load and render `.ply` scenes captured with neural rendering techniques. Includes GPU depth ordering with selectable bitonic or radix sort, frustum culling, spherical-harmonics degree control, and debug visualization modes.
+*   **3D Gaussian Splatting**: Load and render `.ply` and Niantic `.spz` scenes captured with neural rendering techniques (WebGPU). Includes GPU depth ordering with selectable bitonic or radix sort, frustum culling, spherical-harmonics degree control, and debug visualization modes.
 *   **Flexible Model Import**: Import glTF models (`.gltf` or binary `.glb`) from local files, `.zip` archives, or entire directories, or load a sample model directly from the web.
 *   **Custom GLTF Parser**: A built-in, simplified GLTF 2.0 parser handles common model structures.
 *   **Dual-Panel Code Editor**:
@@ -129,13 +129,21 @@ See [**`docs/editor-feature-roadmap.md`**](docs/editor-feature-roadmap.md) for d
 | **Phase 2** | **Texture & Logo Mapping** | ✅ Completed |
 | **Phase 3** | **Ray Tracing & Hybrid Shadows** (GPU/CPU Path Tracing + Deferred Ray Occlusion) | ✅ Completed |
 | **Phase 3a** | **3D Gaussian Splatting** (Bitonic/Radix GPU Ordering, Culling & SH) | ✅ Completed |
+| **Phase 3e** | **Compute Tile Renderer** (GPU 16×16 tile binning, radix-sorted tile lists, Tile Density view) | ✅ Completed |
 | **Phase 3c** | **UI Modernization & Command Palette** (`⌘K`, Minimal View + Studio Edit) | ✅ Completed |
 | **Phase 3d** | **Automated High-DPI Screenshot & README Sync Pipeline** | ✅ Completed |
 | **Phase 6a** | **Textured & Colored PLY Mesh Loader** | ✅ Completed |
-| **Phase 4** | **Post-Processing Effects SDK** (Offscreen FBOs, Blur, Depth of Field) | ⏳ Next Up |
+| **Phase 4** | **Post-Processing Effects SDK** (Offscreen targets, pragma-authored passes, Blur, Depth of Field) | ✅ Completed |
 | **Phase 5** | **Multi-Texture PBR Materials** | 📅 Planned |
-| **Phase 6b** | **Compressed Neural Splats** (Niantic `.spz`) | 📅 Planned |
+| **Phase 6b** | **Compressed Neural Splats** (Niantic `.spz`, v1–v3) | ✅ Completed |
 | **Phase 7** | **Cinematic Camera Orbit & 4K WebM Canvas Recording** | 📅 Planned |
+
+---
+
+## Related Projects
+
+**[Sabercat](https://github.com/KashyapRajpal/Sabercat)** is a native GPU engine for 3D Gaussian splats by the same author. It renders splat scenes in real time, computes gradients through the renderer for training, and relights scenes with ray-traced shadows cast by the splats themselves. It is built on Vulkan 1.3 compute in C++20 and Slang, and reads PLY, `.splat`, SPZ, `.ksplat`, SOG and glTF/GLB with `KHR_gaussian_splatting`. Licensed Apache-2.0.
+**Requirements:** Windows 10/11 x64 with a Vulkan 1.3 GPU only. To skip the build, download the prebuilt apps (`sabercat-1.0.1-win64-apps.zip`) from the [v1.0.1 release](https://github.com/KashyapRajpal/Sabercat/releases/tag/v1.0.1).
 
 ---
 

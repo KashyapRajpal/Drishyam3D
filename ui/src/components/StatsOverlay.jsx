@@ -14,7 +14,10 @@ export function StatsOverlay({ stats, showStats }) {
     <div className="stats-overlay-hud glass-hud">
       <div className="stats-header">
         <span className="stats-badge">PERFORMANCE</span>
-        <span className="stats-backend">{stats.backend?.toUpperCase()}</span>
+        <span className="stats-backend">
+          {stats.backend?.toUpperCase()}
+          {stats.adapter && <> · {stats.adapter}</>}
+        </span>
       </div>
 
       <div className="stats-content">

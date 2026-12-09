@@ -7,6 +7,9 @@ const mockScene = {
   setHybridShadowShader: jest.fn(() => true),
   setHybridLight: jest.fn(),
   setRenderMode: jest.fn(),
+  setPostEffectSources: jest.fn(),
+  setPostEffects: jest.fn(),
+  getPostEffectCatalog: jest.fn(() => []),
   setRayTracingSettings: jest.fn(),
   resetRayAccumulation: jest.fn(),
   loadRayGeometry: jest.fn(),
@@ -15,6 +18,7 @@ const mockScene = {
   readRayAccumulation: jest.fn(),
   readRayDiagnostics: jest.fn(),
   start: jest.fn(),
+  getStats: jest.fn(() => ({ backend: 'webgpu', fps: 60 })),
   destroy: jest.fn(),
 };
 
@@ -29,6 +33,7 @@ const mockCreateIndexBuffer = jest.fn(() => ({ kind: 'ib' }));
 const mockCreateTextureFromUrl = jest.fn(async () => ({ kind: 'tex' }));
 
 jest.mock('../scripts/engine/webgpu-helpers.js', () => ({
+  ...jest.requireActual('../scripts/engine/webgpu-helpers.js'),
   initWebGPU: (...args) => mockInitWebGPU(...args),
   createRenderPipeline: (...args) => mockCreateRenderPipeline(...args),
   createVertexBuffer: (...args) => mockCreateVertexBuffer(...args),
@@ -173,5 +178,83 @@ describe('WebGPU Facade', () => {
     expect(result.getCapabilities()['hybrid-shadows']).toEqual({ available: true, reason: undefined });
     result.setLight({ type: 'directional', direction: [0, -1, 0] });
     expect(mockScene.setHybridLight).toHaveBeenCalledWith({ type: 'directional', direction: [0, -1, 0] });
+  });
+
+  test('threads powerPreference to initWebGPU and exposes the normalized value', async () => {
+    const result = await initWebGPUEngine({
+      canvas: fakeCanvas,
+      shaderSources: { wgsl: 'mesh shader' },
+      scriptSource: 'function init(){}\nfunction update(){}',
+      onError: jest.fn(),
+      powerPreference: 'low-power',
+    });
+
+    expect(mockInitWebGPU).toHaveBeenCalledWith(fakeCanvas, { powerPreference: 'low-power' });
+    expect(result.powerPreference).toBe('low-power');
+  });
+
+  test('defaults to high-performance and normalizes invalid values', async () => {
+    const defaulted = await initWebGPUEngine({
+      canvas: fakeCanvas,
+      shaderSources: { wgsl: 'mesh shader' },
+      scriptSource: 'function init(){}\nfunction update(){}',
+      onError: jest.fn(),
+    });
+    expect(mockInitWebGPU).toHaveBeenLastCalledWith(fakeCanvas, { powerPreference: 'high-performance' });
+    expect(defaulted.powerPreference).toBe('high-performance');
+
+    const invalid = await initWebGPUEngine({
+      canvas: fakeCanvas,
+      shaderSources: { wgsl: 'mesh shader' },
+      scriptSource: 'function init(){}\nfunction update(){}',
+      onError: jest.fn(),
+      powerPreference: 'bogus',
+    });
+    expect(mockInitWebGPU).toHaveBeenLastCalledWith(fakeCanvas, { powerPreference: 'high-performance' });
+    expect(invalid.powerPreference).toBe('high-performance');
+  });
+
+  test('exposes adapterInfo and a formatted adapterLabel', async () => {
+    const adapterInfo = { vendor: 'amd', architecture: 'rdna-1', device: '', description: '' };
+    mockInitWebGPU.mockResolvedValueOnce({ device: fakeDevice, context: fakeContext, format: 'bgra8unorm', adapterInfo });
+
+    const result = await initWebGPUEngine({
+      canvas: fakeCanvas,
+      shaderSources: { wgsl: 'mesh shader' },
+      scriptSource: 'function init(){}\nfunction update(){}',
+      onError: jest.fn(),
+    });
+
+    expect(result.adapterInfo).toEqual(adapterInfo);
+    expect(result.adapterLabel).toBe('AMD rdna-1');
+  });
+
+  test('getStats merges the adapter label into the scene stats', async () => {
+    mockInitWebGPU.mockResolvedValueOnce({
+      device: fakeDevice,
+      context: fakeContext,
+      format: 'bgra8unorm',
+      adapterInfo: { vendor: 'intel', architecture: 'gen-9', device: '', description: '' },
+    });
+    const result = await initWebGPUEngine({
+      canvas: fakeCanvas,
+      shaderSources: { wgsl: 'mesh shader' },
+      scriptSource: 'function init(){}\nfunction update(){}',
+      onError: jest.fn(),
+    });
+
+    expect(result.getStats()).toEqual({ backend: 'webgpu', fps: 60, adapter: 'Intel gen-9' });
+  });
+
+  test('getStats still reports the adapter when the scene returns nothing', async () => {
+    const result = await initWebGPUEngine({
+      canvas: fakeCanvas,
+      shaderSources: { wgsl: 'mesh shader' },
+      scriptSource: 'function init(){}\nfunction update(){}',
+      onError: jest.fn(),
+    });
+    mockScene.getStats.mockReturnValueOnce(undefined);
+
+    expect(result.getStats()).toEqual({ adapter: 'Unknown GPU' });
   });
 });

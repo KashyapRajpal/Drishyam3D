@@ -44,9 +44,16 @@ sweep (0→3), and None vs Culled reduction. Add rows freely; each `name` is one
   on-screen — a growing diff there flags a culling bug (e.g. edge splats dropped).
 - **SH sweep** pins view-dependent colour; degrees should converge toward degree 3.
 
+- **Post-processing (`fx-*`)** — a case may set `effects: [...]`, passed to
+  `engine.setPostEffects`; cases without it run with an empty stack so state never
+  leaks. `fx-identity-front` enables blur with radius/sigma 0 (an exact copy) and
+  must match `front-sh3-none`, proving the offscreen colour path adds no drift.
+  `fx-blur-front` owns a golden; `fx-blur-tile-front` checks the tile renderer
+  against it. Splats have no depth, so only blur is exercised here.
+
 ## How it works
 
 `?test=1` boots the app straight into WebGPU and exposes `window.__DRISHYAM_ENGINE`.
 The runner serves the local `.ply` bytes via an intercepted route, calls
 `engine.loadSplats`, then per case drives `camera.setPose` / `setSplatShDegree` /
-`setSplatReduction`, screenshots `#glcanvas`, and diffs with pixelmatch.
+`setSplatReduction` / `setPostEffects`, screenshots `#glcanvas`, and diffs with pixelmatch.

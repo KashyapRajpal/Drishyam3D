@@ -18,10 +18,13 @@ import { initWebGPUEngine } from './webgpu-facade.js';
  *   - WebGPU: { wgsl: string }
  * @param {string} opts.scriptSource
  * @param {Function} [opts.onError]
+ * @param {'high-performance'|'low-power'} [opts.powerPreference] WebGPU adapter
+ *   preference (discrete vs integrated GPU). Ignored for WebGL, which has no
+ *   adapter choice.
  */
-export async function initEngine({ canvas, backend = 'webgl', shaderSources, scriptSource, onError }) {
+export async function initEngine({ canvas, backend = 'webgl', shaderSources, scriptSource, onError, powerPreference }) {
     if (backend === 'webgpu') {
-        return initWebGPUEngine({ canvas, shaderSources, scriptSource, onError });
+        return initWebGPUEngine({ canvas, shaderSources, scriptSource, onError, powerPreference });
     }
     return initWebGLEngine({ canvas, shaderSources, scriptSource, onError });
 }

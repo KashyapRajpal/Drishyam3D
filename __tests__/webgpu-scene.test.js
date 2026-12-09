@@ -260,3 +260,93 @@ describe('WebGPU scene splat drawable release', () => {
     expect(tile.setDebugMode).toHaveBeenCalledWith('tile-density');
   });
 });
+
+describe('WebGPU scene post-processing', () => {
+  let scheduled;
+  const BLUR = '//! effect Blur\n//! passes 2\n//! param radius int 2 0 8\nstruct Params { texel: vec4<f32>, clip: vec4<f32>, radius: f32, }';
+  const DOF = '//! effect DoF\n//! requires depth\n//! param focus float 1 0 2\nstruct Params { texel: vec4<f32>, clip: vec4<f32>, focus: f32, }';
+
+  beforeEach(() => {
+    scheduled = [];
+    global.requestAnimationFrame = jest.fn((callback) => { scheduled.push(callback); return scheduled.length; });
+    global.GPUTextureUsage = { RENDER_ATTACHMENT: 16, TEXTURE_BINDING: 4 };
+    global.GPUBufferUsage = { UNIFORM: 64, COPY_DST: 8 };
+  });
+
+  function setupPost() {
+    const ctx = setup();
+    const passes = [];
+    const textures = [];
+    const pass = { setPipeline: jest.fn(), setBindGroup: jest.fn(), draw: jest.fn(), end: jest.fn() };
+    ctx.encoder.beginRenderPass = jest.fn((desc) => { passes.push(desc); return pass; });
+    Object.assign(ctx.device, {
+      createTexture: jest.fn(() => {
+        const t = { createView: jest.fn(() => ({ tex: textures.length })), destroy: jest.fn() };
+        textures.push(t);
+        return t;
+      }),
+      createShaderModule: jest.fn(() => ({})),
+      createRenderPipeline: jest.fn(() => ({ getBindGroupLayout: jest.fn(() => ({})) })),
+      createBuffer: jest.fn(({ size }) => ({ size, destroy: jest.fn() })),
+      createBindGroup: jest.fn(() => ({})),
+    });
+    ctx.device.queue.writeBuffer = jest.fn();
+    ctx.scene.setPostEffectSources({ postBlurWgsl: BLUR, postDofWgsl: DOF });
+    ctx.scene.loadGeometry({ kind: 'mesh', vertexCount: 6, bounds: { radius: 1 } });
+    return { ...ctx, passes, textures };
+  }
+
+  test('exposes the catalog parsed from pragmas, without shader source', () => {
+    const { scene } = setupPost();
+    const catalog = scene.getPostEffectCatalog();
+    expect(catalog.map((e) => e.id)).toEqual(['blur', 'dof']);
+    expect(catalog[0].params[0]).toMatchObject({ name: 'radius', type: 'int' });
+    expect(catalog[1].requiresDepth).toBe(true);
+    expect(catalog[0].wgsl).toBeUndefined();
+  });
+
+  test('with no enabled effect the renderer targets the swapchain and no post pass runs', () => {
+    const { scene, mesh, passes, device } = setupPost();
+    scene.setPostEffects([{ id: 'blur', enabled: false, params: {} }]);
+    scene.start();
+    scheduled.shift()(16);
+    expect(mesh.record.mock.calls.at(-1)[0].targetView).toEqual({ target: true });
+    expect(passes).toHaveLength(0);
+    expect(device.createTexture).not.toHaveBeenCalled();
+  });
+
+  test('an enabled effect renders offscreen then post-processes into the swapchain', () => {
+    const { scene, mesh, passes } = setupPost();
+    mesh.getDepthView = jest.fn(() => 'depth');
+    scene.setPostEffects([{ id: 'blur', enabled: true, params: { radius: 3 } }]);
+    scene.start();
+    scheduled.shift()(16);
+    expect(mesh.record.mock.calls.at(-1)[0].targetView).not.toEqual({ target: true });
+    // Blur is two passes; the last one writes the swapchain view.
+    expect(passes).toHaveLength(2);
+    expect(passes.at(-1).colorAttachments[0].view).toEqual({ target: true });
+  });
+
+  test('depth effects are skipped for splats and when nothing else is enabled', () => {
+    const { scene, splat, passes, device } = setupPost();
+    scene.loadGeometry({ kind: 'splat', count: 1, bounds: { radius: 1 } });
+    scene.setPostEffects([{ id: 'dof', enabled: true, params: {} }]);
+    scene.start();
+    scheduled.shift()(16);
+    expect(splat.record.mock.calls.at(-1)[0].targetView).toEqual({ target: true });
+    expect(passes).toHaveLength(0);
+    expect(device.createTexture).not.toHaveBeenCalled();
+  });
+
+  test('never post-processes ray tracing frames', () => {
+    const { scene, ray, passes } = setupPost();
+    scene.loadRayGeometry({ kind: 'raytrace', bounds: { radius: 1 } });
+    scene.setRayTracingShader('ray wgsl');
+    scene.setRenderMode('raytrace-gpu');
+    scene.setPostEffects([{ id: 'blur', enabled: true, params: {} }]);
+    scene.start();
+    scheduled.shift()(16);
+    expect(ray.record.mock.calls.at(-1)[0].targetView).toEqual({ target: true });
+    expect(passes).toHaveLength(0);
+  });
+});

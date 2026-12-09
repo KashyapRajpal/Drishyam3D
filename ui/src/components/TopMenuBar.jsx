@@ -1,9 +1,13 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { splatOptionDisabledReason, SPLAT_DEBUG_LABELS } from '../scene-features.js'
+import { GPU_PREFERENCE_LABELS } from '../lib/gpuPreference.js'
+import { SABERCAT_URL } from '../lib/externalLinks.js'
 
 export function TopMenuBar({
   backend,
   setBackend,
+  powerPreference,
+  setPowerPreference,
   uiMode,
   setUiMode,
   textured,
@@ -26,6 +30,8 @@ export function TopMenuBar({
   setFlipSplatY,
   showStats,
   setShowStats,
+  showEffects,
+  onToggleEffects,
   showExplorer,
   setShowExplorer,
   showEditorPanel,
@@ -209,6 +215,23 @@ export function TopMenuBar({
                 </a>
               )}
 
+              {sceneFeatures.gpuPreferences.length > 0 && (
+                <>
+                  <div className="menu-separator" />
+                  <div className="menu-section-header">GPU Adapter</div>
+                  {sceneFeatures.gpuPreferences.map((pref) => (
+                    <a
+                      key={pref}
+                      href="#"
+                      className={powerPreference === pref ? 'active-item' : ''}
+                      onClick={(e) => { e.preventDefault(); setPowerPreference(pref); setActiveMenu(null) }}
+                    >
+                      {GPU_PREFERENCE_LABELS[pref]}
+                    </a>
+                  ))}
+                </>
+              )}
+
               {sceneFeatures.showSplatControls && (
                 <>
                   <div className="menu-separator" />
@@ -323,6 +346,11 @@ export function TopMenuBar({
               <a href="#" onClick={(e) => { e.preventDefault(); setShowStats(!showStats) }}>
                 {showStats ? '☑️ Performance Stats HUD' : '☐ Performance Stats HUD'}
               </a>
+              {sceneFeatures.postEffects.length > 0 && (
+                <a href="#" onClick={(e) => { e.preventDefault(); onToggleEffects() }}>
+                  {showEffects ? '☑️ Post-Processing Effects' : '☐ Post-Processing Effects'}
+                </a>
+              )}
               <div className="menu-separator" />
               <a href="#" onClick={(e) => { e.preventDefault(); setUiMode('view'); setActiveMenu(null) }}>
                 👁️ Switch to Minimal View Mode
@@ -347,6 +375,15 @@ export function TopMenuBar({
               </a>
               <a href="#" onClick={(e) => { e.preventDefault(); onOpenShortcutsModal(); setActiveMenu(null) }}>
                 ⌨️ Keyboard Shortcuts
+              </a>
+              <div className="menu-separator" />
+              <a
+                href={SABERCAT_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => setActiveMenu(null)}
+              >
+                🐾 Try Sabercat — native C++/Vulkan splat renderer (Windows)
               </a>
             </div>
           )}

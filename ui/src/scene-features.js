@@ -6,13 +6,15 @@
  * loaded asset supports.
  */
 
+import { POWER_PREFERENCES } from '../../scripts/engine/webgpu-helpers.js'
+
 /**
  * - primitive: built-in cube/sphere (the default scene)
  * - cornell:   Cornell Box example (CPU or GPU path tracing)
  * - sample:    bundled sample glTF (Chronograph Watch)
  * - gltf:      user-loaded glTF / zip
  * - mesh:      user-loaded triangle-mesh .ply (WebGPU only)
- * - splat:     user-loaded 3D Gaussian splat .ply (WebGPU only)
+ * - splat:     user-loaded 3D Gaussian splat .ply / .spz (WebGPU only)
  */
 export const SCENE_KINDS = ['primitive', 'cornell', 'sample', 'gltf', 'mesh', 'splat']
 
@@ -22,6 +24,23 @@ const ALL_RENDER_MODES = ['raster', 'raytrace-cpu', 'raytrace-gpu', 'hybrid-shad
 export function sceneKindFromAsset(assetKind) {
   if (assetKind === 'splat' || assetKind === 'mesh') return assetKind
   return 'gltf'
+}
+
+/**
+ * Post-processing runs only on the WebGPU raster path. DoF needs a depth buffer,
+ * which only the mesh renderer writes (splats are alpha-blended and have none),
+ * so splats are offered blur alone. Cornell is a ray-only scene whose raster
+ * view is the default cube, so it shares the mesh list.
+ */
+export const MESH_POST_EFFECTS = Object.freeze(['blur', 'dof'])
+export const SPLAT_POST_EFFECTS = Object.freeze(['blur'])
+
+function postEffectsFor(backend, renderMode, effects) {
+  return backend === 'webgpu' && renderMode === 'raster' ? effects : []
+}
+
+function gpuPreferencesFor(backend) {
+  return backend === 'webgpu' ? POWER_PREFERENCES : []
 }
 
 const ALL_SPLAT_OPTIONS = Object.freeze({ sort: true, reduction: true })
@@ -57,6 +76,7 @@ export function splatOptionDisabledReason(features, option) {
  *   hasRayScene?: boolean,
  *   hasHybridScene?: boolean,
  *   splatRenderMode?: 'instanced'|'tile',
+ *   renderMode?: string,
  * }} state
  * @returns {{
  *   showExamples: boolean,
@@ -66,9 +86,14 @@ export function splatOptionDisabledReason(features, option) {
  *   splatDebugModes: string[],
  *   renderModes: string[],
  *   backends: string[],
+ *   gpuPreferences: string[],
+ *   postEffects: string[],
  * }}
+ *   gpuPreferences: WebGPU adapter choices ('high-performance' / 'low-power').
+ *   Empty on WebGL, which has no adapter choice. Gated on the passed backend, so
+ *   it holds for every scene kind, including splats.
  */
-export function getSceneFeatures({ sceneKind, backend, hasRayScene = false, hasHybridScene = false, splatRenderMode = 'instanced' }) {
+export function getSceneFeatures({ sceneKind, backend, hasRayScene = false, hasHybridScene = false, splatRenderMode = 'instanced', renderMode = 'raster' }) {
   // Built-in and example scenes act as a showcase: every render mode is offered,
   // and picking a ray mode loads the matching example scene.
   if (sceneKind === 'primitive' || sceneKind === 'cornell' || sceneKind === 'sample') {
@@ -80,6 +105,8 @@ export function getSceneFeatures({ sceneKind, backend, hasRayScene = false, hasH
       splatDebugModes: [],
       renderModes: ALL_RENDER_MODES,
       backends: ['webgpu', 'webgl'],
+      gpuPreferences: gpuPreferencesFor(backend),
+      postEffects: postEffectsFor(backend, renderMode, MESH_POST_EFFECTS),
     }
   }
 
@@ -92,6 +119,8 @@ export function getSceneFeatures({ sceneKind, backend, hasRayScene = false, hasH
       splatDebugModes: splatRenderMode === 'tile' ? SPLAT_DEBUG_MODES.tile : SPLAT_DEBUG_MODES.instanced,
       renderModes: ['raster'],
       backends: ['webgpu'],
+      gpuPreferences: gpuPreferencesFor(backend),
+      postEffects: postEffectsFor(backend, renderMode, SPLAT_POST_EFFECTS),
     }
   }
 
@@ -110,5 +139,7 @@ export function getSceneFeatures({ sceneKind, backend, hasRayScene = false, hasH
     splatDebugModes: [],
     renderModes,
     backends: sceneKind === 'mesh' ? ['webgpu'] : ['webgpu', 'webgl'],
+    gpuPreferences: gpuPreferencesFor(backend),
+    postEffects: postEffectsFor(backend, renderMode, MESH_POST_EFFECTS),
   }
 }

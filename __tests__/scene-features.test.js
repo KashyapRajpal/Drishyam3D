@@ -87,3 +87,48 @@ describe('sceneKindFromAsset', () => {
     expect(sceneKindFromAsset('gltf')).toBe('gltf')
   })
 })
+
+describe('gpuPreferences gating', () => {
+  const BOTH = ['high-performance', 'low-power']
+
+  test.each(['primitive', 'cornell', 'sample'])('%s scene offers both GPU preferences on WebGPU only', (sceneKind) => {
+    expect(getSceneFeatures({ sceneKind, backend: 'webgpu' }).gpuPreferences).toEqual(BOTH)
+    expect(getSceneFeatures({ sceneKind, backend: 'webgl' }).gpuPreferences).toEqual([])
+  })
+
+  test('splat scene gates on the passed backend', () => {
+    expect(getSceneFeatures({ sceneKind: 'splat', backend: 'webgpu' }).gpuPreferences).toEqual(BOTH)
+    expect(getSceneFeatures({ sceneKind: 'splat', backend: 'webgl' }).gpuPreferences).toEqual([])
+  })
+
+  test.each(['gltf', 'mesh'])('%s asset gates on the passed backend', (sceneKind) => {
+    expect(getSceneFeatures({ sceneKind, backend: 'webgpu' }).gpuPreferences).toEqual(BOTH)
+    expect(getSceneFeatures({ sceneKind, backend: 'webgl' }).gpuPreferences).toEqual([])
+  })
+
+  test('tile splats on WebGPU still offer both preferences', () => {
+    expect(getSceneFeatures({ sceneKind: 'splat', backend: 'webgpu', splatRenderMode: 'tile' }).gpuPreferences).toEqual(BOTH)
+  })
+})
+
+
+describe('postEffects gating', () => {
+  test.each(['primitive', 'cornell', 'sample', 'gltf', 'mesh'])('%s offers blur and dof on WebGPU raster', (sceneKind) => {
+    expect(getSceneFeatures({ sceneKind, backend: 'webgpu' }).postEffects).toEqual(['blur', 'dof'])
+  })
+
+  test('splats get blur only: they write no depth for DoF', () => {
+    expect(getSceneFeatures({ sceneKind: 'splat', backend: 'webgpu' }).postEffects).toEqual(['blur'])
+    expect(getSceneFeatures({ sceneKind: 'splat', backend: 'webgpu', splatRenderMode: 'tile' }).postEffects).toEqual(['blur'])
+  })
+
+  test.each(['primitive', 'splat', 'gltf', 'mesh', 'cornell', 'sample'])('%s offers nothing on WebGL', (sceneKind) => {
+    expect(getSceneFeatures({ sceneKind, backend: 'webgl' }).postEffects).toEqual([])
+  })
+
+  test.each(['raytrace-cpu', 'raytrace-gpu', 'hybrid-shadows'])('%s mode offers nothing', (renderMode) => {
+    for (const sceneKind of ['primitive', 'gltf', 'sample']) {
+      expect(getSceneFeatures({ sceneKind, backend: 'webgpu', renderMode }).postEffects).toEqual([])
+    }
+  })
+})

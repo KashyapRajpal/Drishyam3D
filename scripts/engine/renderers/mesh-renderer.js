@@ -57,6 +57,7 @@ export class MeshRenderer extends Renderer {
         this.sampler = null;
         this.defaultTexture = null;
         this.depthTexture = null;
+        this.depthView = null;
         this.depthWidth = 0;
         this.depthHeight = 0;
         this.drawableStates = new WeakMap();
@@ -129,8 +130,14 @@ export class MeshRenderer extends Renderer {
         if (this.depthTexture && this.depthWidth === width && this.depthHeight === height) return;
         destroyOnce(this.depthTexture, this.destroyedResources);
         this.depthTexture = createDepthTexture(this.device, width, height);
+        this.depthView = this.depthTexture.createView();
         this.depthWidth = width;
         this.depthHeight = height;
+    }
+
+    /** Depth of the last recorded frame (sampleable as texture_depth_2d), or null. */
+    getDepthView() {
+        return this.depthView;
     }
 
     _updatePrimitiveState(frame, primitive, primitiveState) {
@@ -179,7 +186,7 @@ export class MeshRenderer extends Renderer {
                 storeOp: 'store',
             }],
             depthStencilAttachment: {
-                view: this.depthTexture.createView(),
+                view: this.depthView,
                 depthClearValue: 1,
                 depthLoadOp: 'clear',
                 depthStoreOp: 'store',
@@ -220,6 +227,7 @@ export class MeshRenderer extends Renderer {
         destroyOnce(this.depthTexture, this.destroyedResources);
         destroyOnce(this.defaultTexture, this.destroyedResources);
         this.depthTexture = null;
+        this.depthView = null;
         this.defaultTexture = null;
     }
 }
