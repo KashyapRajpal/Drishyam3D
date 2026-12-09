@@ -31,7 +31,8 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
 
     // Real frame-time measurement (CPU) + per-pass GPU timing (timestamp queries).
     let lastFrameTime = 0;
-    const gpuTimer = new GpuTimer(device);
+    // The tile renderer times five passes (preprocess, bin, radix, ranges, composite).
+    const gpuTimer = new GpuTimer(device, 6);
 
     let userScript = { init: () => {}, update: () => {} };
     const sceneState = { modelRotation: 0.0, modelViewMatrix: null };
@@ -220,6 +221,7 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
         gpuTimer.resolve(encoder);
         device.queue.submit([encoder.finish()]);
         gpuTimer.readback(); // async; not awaited (single-flight)
+        renderer.afterSubmit?.();
 
         // Measure actual frame time.
         const frameEndTime = performance.now();
@@ -250,6 +252,10 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
         setSplatRenderMode(mode) {
             const nextRenderer = mode === 'tile' ? splatTileRenderer : splatRenderer;
             if (activeSplatRenderer === nextRenderer) return;
+            // Leaving Tile frees its projected/sort buffers. The reverse is not
+            // symmetric: SplatRenderer.releaseDrawable destroys the drawable's own
+            // buffers, so the instanced renderer's state stays resident.
+            if (activeSplatRenderer === splatTileRenderer) splatTileRenderer.releaseDrawable(rasterDrawable);
             activeSplatRenderer = nextRenderer;
             if (rasterDrawable?.kind === 'splat') {
                 activeSplatRenderer.prepare(rasterDrawable);
@@ -288,9 +294,9 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
             forceUpdate();
         },
 
-        setTileShaders(blitWgsl, tileRenderWgsl) {
+        setTileShaders(blitWgsl, tileRenderWgsl, radixWgsl) {
             if (!blitWgsl || !tileRenderWgsl) return;
-            splatTileRenderer.setShaders(blitWgsl, tileRenderWgsl);
+            splatTileRenderer.setShaders(blitWgsl, tileRenderWgsl, radixWgsl);
             if (rasterDrawable?.kind === 'splat' && activeSplatRenderer === splatTileRenderer) {
                 splatTileRenderer.prepare(rasterDrawable);
             }
@@ -298,12 +304,15 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
         },
 
         setSplatDebugMode(mode) {
+            // Each renderer keeps only the modes it implements and ignores the rest.
             splatRenderer.setDebugMode(mode);
+            splatTileRenderer.setDebugMode(mode);
             forceUpdate();
         },
 
         setSplatShDegree(degree) {
             splatRenderer.setMaxShDegree(degree);
+            splatTileRenderer.setMaxShDegree(degree);
             forceUpdate();
         },
 
@@ -385,6 +394,8 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
         },
 
         readRayAccumulation: () => rayTraceRenderer.readAccumulation(),
+        /** Diagnostic: last frame's tile-binning buffers (see SplatTileRenderer.readDebugState). */
+        readTileDebugState: () => splatTileRenderer.readDebugState(),
         readRayDiagnostics: () => rayTraceRenderer.readDiagnostics(),
 
         /**
@@ -483,6 +494,9 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
                 sortMode: info?.sort ?? 'bitonic',
                 // Splats actually drawn after reduction (== total when not culling).
                 visibleSplats: (info && info.visible >= 0) ? info.visible : total,
+                splatRenderMode: isSplat ? (activeSplatRenderer === splatTileRenderer ? 'tile' : 'instanced') : null,
+                tileDensity: isSplat ? (activeSplatRenderer.getDensityStats?.() ?? null) : null,
+                tileList: isSplat ? (activeSplatRenderer.getListStats?.() ?? null) : null,
                 passMs: gpuTimer.getDurations(), // { sort?, reduce? } in ms, GPU timestamp based
             };
         },

@@ -1165,6 +1165,10 @@ html, body, #root {
   color: #f472b6;
 }
 
+.stats-warning {
+  color: #f87171;
+}
+
 .stats-vis {
   color: #38bdf8;
 }
@@ -1514,4 +1518,66 @@ html, body, #root {
 .ray-intensity-row {
   padding-top: 6px;
   padding-bottom: 6px;
+}
+
+/* Tile renderer density heatmap legend (bottom-right; Quick Guide owns bottom-left). */
+.tile-density-legend {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  z-index: 900;
+  width: min(300px, calc(100% - 32px));
+  padding: 10px 14px 12px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.85);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #cbd5e1;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  pointer-events: none;
+}
+
+.tile-density-title {
+  color: #38bdf8;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.tile-density-bar {
+  height: 10px;
+  border-radius: 3px;
+}
+
+.tile-density-ticks {
+  position: relative;
+  height: 14px;
+  margin-top: 3px;
+  color: #94a3b8;
+}
+
+.tile-density-ticks span {
+  position: absolute;
+  transform: translateX(-50%);
+}
+
+.tile-density-ticks span:first-child {
+  transform: none;
+}
+
+.tile-density-ticks span:last-child {
+  transform: translateX(-100%);
+}
+
+.tile-density-summary {
+  margin-top: 6px;
+  line-height: 1.5;
+}
+
+.tile-density-summary strong {
+  color: #f8fafc;
+}
+
+.tile-density-pending {
+  color: #64748b;
 }

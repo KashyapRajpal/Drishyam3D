@@ -42,6 +42,12 @@ export class Renderer {
         throw new Error(`${this.kind} renderer: record() not implemented`);
     }
 
+    /**
+     * Called after the frame's command buffer is submitted — the only point at
+     * which a buffer copied this frame may be mapped (e.g. async stat readback).
+     */
+    afterSubmit() {}
+
     /** Free GPU resources owned by a drawable of this renderer's kind. */
     releaseDrawable(_drawable) {}
 

@@ -231,4 +231,32 @@ describe('WebGPU scene splat drawable release', () => {
     expect(splat.releaseDrawable).toHaveBeenCalledWith(splatDrawable);
     expect(tile.releaseDrawable).toHaveBeenCalledWith(splatDrawable);
   });
+
+  test('leaving Tile frees its buffers without touching the instanced renderer', () => {
+    const { scene, splat, tile } = setup();
+    const splatDrawable = { kind: 'splat', count: 4 };
+    scene.loadGeometry(splatDrawable);
+    scene.setSplatRenderMode('tile');
+    expect(tile.prepare).toHaveBeenCalledWith(splatDrawable);
+
+    scene.setSplatRenderMode('instanced');
+    expect(tile.releaseDrawable).toHaveBeenCalledWith(splatDrawable);
+    // SplatRenderer.releaseDrawable destroys the drawable's own buffers.
+    expect(splat.releaseDrawable).not.toHaveBeenCalled();
+    expect(splat.prepare).toHaveBeenLastCalledWith(splatDrawable);
+  });
+
+  test('SH degree reaches both splat renderers', () => {
+    const { scene, splat, tile } = setup();
+    scene.setSplatShDegree(1);
+    expect(splat.setMaxShDegree).toHaveBeenCalledWith(1);
+    expect(tile.setMaxShDegree).toHaveBeenCalledWith(1);
+  });
+
+  test('debug mode reaches both splat renderers', () => {
+    const { scene, splat, tile } = setup();
+    scene.setSplatDebugMode('tile-density');
+    expect(splat.setDebugMode).toHaveBeenCalledWith('tile-density');
+    expect(tile.setDebugMode).toHaveBeenCalledWith('tile-density');
+  });
 });

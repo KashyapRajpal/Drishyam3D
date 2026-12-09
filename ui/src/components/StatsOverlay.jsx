@@ -1,9 +1,7 @@
 import React from 'react'
+import { formatCount } from '../lib/formatCount.js'
 
-function formatCount(n) {
-  if (!n) return '0'
-  return n >= 1000 ? (n / 1000).toFixed(1) + 'k' : n.toString()
-}
+const ms = (value) => (value != null ? `${value.toFixed(2)}ms` : '—')
 
 export function StatsOverlay({ stats, showStats }) {
   if (!showStats || !stats) return null
@@ -36,7 +34,9 @@ export function StatsOverlay({ stats, showStats }) {
             <div>{stats.fps} FPS ({stats.frameMs}ms)</div>
           </>
         ) : (
-          <div className="fps-value">{stats.fps} <span className="fps-unit">FPS</span> <span className="ms-unit">({stats.frameMs}ms)</span></div>
+          // frameMs is CPU time to encode the frame, not GPU frame time — label it so
+          // it isn't misread next to a GPU-bound FPS.
+          <div className="fps-value">{stats.fps} <span className="fps-unit">FPS</span> <span className="ms-unit">(CPU {stats.frameMs}ms)</span></div>
         )}
 
         <div className="stats-kind">{stats.drawableKind}</div>
@@ -55,8 +55,26 @@ export function StatsOverlay({ stats, showStats }) {
                 {formatCount(stats.visibleSplats)} visible ({Math.round((1 - stats.visibleSplats / stats.splatCount) * 100)}% culled)
               </div>
             )}
-            <div className="stats-timing">Sort ({stats.sortMode}): {stats.passMs?.sort != null ? `${stats.passMs.sort.toFixed(2)}ms` : '—'}</div>
-            <div className="stats-timing">Render: {stats.passMs?.render != null ? `${stats.passMs.render.toFixed(2)}ms` : '—'}</div>
+            {stats.splatRenderMode === 'tile' ? (
+              <>
+                <div className="stats-timing">Preprocess: {ms(stats.passMs?.preprocess)}</div>
+                <div className="stats-timing">Bin: {ms(stats.passMs?.bin)}</div>
+                <div className="stats-timing">Radix: {ms(stats.passMs?.radix)}</div>
+                <div className="stats-timing">Ranges: {ms(stats.passMs?.ranges)}</div>
+                <div className="stats-timing">Composite: {ms(stats.passMs?.composite)}</div>
+                {stats.tileList && (
+                  <div className={stats.tileList.overflow ? 'stats-warning' : 'stats-vis'}>
+                    Tile list: {formatCount(stats.tileList.entries)} / {formatCount(stats.tileList.capacity)}
+                    {stats.tileList.overflow ? ' — overflow, growing' : ''}
+                  </div>
+                )}
+              </>
+            ) : (
+              <>
+                <div className="stats-timing">Sort ({stats.sortMode}): {ms(stats.passMs?.sort)}</div>
+                <div className="stats-timing">Render: {ms(stats.passMs?.render)}</div>
+              </>
+            )}
           </div>
         )}
       </div>

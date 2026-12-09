@@ -397,7 +397,11 @@ export async function initWebGPUEngine({ canvas, shaderSources, scriptSource, on
         );
     }
     if (shaderSources.blitWgsl && shaderSources.tileRenderWgsl) {
-        scene.setTileShaders(shaderSources.blitWgsl, shaderSources.tileRenderWgsl);
+        scene.setTileShaders(
+            shaderSources.blitWgsl,
+            withSplatSh(shaderSources.tileRenderWgsl, shaderSources.splatShWgsl),
+            shaderSources.splatRadixWgsl,
+        );
     }
     if (shaderSources.raytraceWgsl) {
         try {

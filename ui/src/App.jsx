@@ -37,7 +37,7 @@ import {
   mergeHybridLight,
 } from './ray-control-state.js'
 import { openTextFile, saveTextFile } from './lib/fileAccess.js'
-import { getSceneFeatures, sceneKindFromAsset } from './scene-features.js'
+import { getSceneFeatures, sceneKindFromAsset, SPLAT_DEBUG_LABELS } from './scene-features.js'
 import { ViewportCanvases } from './components/ViewportCanvases.jsx'
 import { RayTracingControls } from './components/RayTracingControls.jsx'
 import { FloatingControlBar } from './components/FloatingControlBar.jsx'
@@ -48,6 +48,7 @@ import { StatsOverlay } from './components/StatsOverlay.jsx'
 import { CommandPalette } from './components/CommandPalette.jsx'
 import { ShortcutsModal } from './components/ShortcutsModal.jsx'
 import { MinimalLegend } from './components/MinimalLegend.jsx'
+import { TileDensityLegend } from './components/TileDensityLegend.jsx'
 
 const shaderFiles = import.meta.glob('../../assets/shaders/**/*.{vert,frag,glsl,wgsl}', { query: '?raw', import: 'default' })
 const engineFiles = import.meta.glob('../../scripts/engine/**/*.js', { query: '?raw', import: 'default' })
@@ -341,6 +342,14 @@ export default function App() {
     engineRef.current.setSplatDebugMode?.(splatDebug)
   }, [engineReady, splatDebug, splatLoaded])
 
+  // Debug views are renderer-specific; drop one the active renderer can't draw
+  // (e.g. 'points' after switching to Tile) instead of leaving it selected but inert.
+  useEffect(() => {
+    if (!splatLoaded || splatDebug === 'off') return
+    const modes = getSceneFeatures({ sceneKind, backend, splatRenderMode }).splatDebugModes
+    if (!modes.includes(splatDebug)) setSplatDebug('off')
+  }, [splatLoaded, splatDebug, splatRenderMode, sceneKind, backend])
+
   useEffect(() => {
     if (!engineReady || !engineRef.current) return
     engineRef.current.setSplatShDegree?.(shDegree)
@@ -366,9 +375,12 @@ export default function App() {
     engineRef.current.setSplatFlipY?.(flipSplatY)
   }, [engineReady, flipSplatY, splatLoaded])
 
+  const showTileDensity = splatLoaded && splatRenderMode === 'tile' && splatDebug === 'tile-density'
+
   useEffect(() => {
     const progressive = renderMode === 'raytrace-cpu' || renderMode === 'raytrace-gpu'
-    if ((!showStats && !progressive) || !engineReady) return
+    // The density legend reads its summary from stats, so poll for it too.
+    if ((!showStats && !progressive && !showTileDensity) || !engineReady) return
     const engine = renderMode === 'raytrace-cpu' ? rayCoordinatorRef.current : engineRef.current
     const timer = setInterval(() => {
       if (engine && typeof engine.getStats === 'function') {
@@ -377,7 +389,7 @@ export default function App() {
       }
     }, 200)
     return () => clearInterval(timer)
-  }, [showStats, engineReady, renderMode])
+  }, [showStats, engineReady, renderMode, showTileDensity])
 
   useEffect(() => {
     if (!engineReady || hasModelLoaded || !currentShape) return
@@ -766,7 +778,7 @@ export default function App() {
     }
   }
 
-  const sceneFeatures = getSceneFeatures({ sceneKind, backend, hasRayScene, hasHybridScene })
+  const sceneFeatures = getSceneFeatures({ sceneKind, backend, hasRayScene, hasHybridScene, splatRenderMode })
 
   const allCommandPaletteActions = [
     { id: 'mode-view', label: 'Switch to Minimal View Mode', category: 'Layout', run: () => setUiMode('view') },
@@ -780,19 +792,20 @@ export default function App() {
     { id: 'save-file', label: 'Save Active File to Disk', category: 'File', shortcut: '⌘S', run: handleSaveActiveFile },
     { id: 'backend-gpu', label: 'Switch Renderer to WebGPU', category: 'Engine', backend: 'webgpu', run: () => setBackend('webgpu') },
     { id: 'backend-gl', label: 'Switch Renderer to WebGL', category: 'Engine', backend: 'webgl', run: () => setBackend('webgl') },
-    { id: 'splat-sort-bitonic', label: 'Splat Sort: GPU Bitonic', category: 'Splatting', run: () => setSplatSort('bitonic') },
-    { id: 'splat-sort-radix', label: 'Splat Sort: GPU Radix', category: 'Splatting', run: () => setSplatSort('radix') },
-    { id: 'splat-reduct-none', label: 'Splat Culling: None', category: 'Splatting', run: () => setSplatReduction('none') },
-    { id: 'splat-reduct-culled', label: 'Splat Culling: Frustum / Grid Culled', category: 'Splatting', run: () => setSplatReduction('culled') },
+    { id: 'splat-sort-bitonic', splatOption: 'sort', label: 'Splat Sort: GPU Bitonic', category: 'Splatting', run: () => setSplatSort('bitonic') },
+    { id: 'splat-sort-radix', splatOption: 'sort', label: 'Splat Sort: GPU Radix', category: 'Splatting', run: () => setSplatSort('radix') },
+    { id: 'splat-reduct-none', splatOption: 'reduction', label: 'Splat Culling: None', category: 'Splatting', run: () => setSplatReduction('none') },
+    { id: 'splat-reduct-culled', splatOption: 'reduction', label: 'Splat Culling: Frustum / Grid Culled', category: 'Splatting', run: () => setSplatReduction('culled') },
     { id: 'splat-render-instanced', label: 'Splat Renderer: Instanced Quads', category: 'Splatting', run: () => setSplatRenderMode('instanced') },
+    { id: 'splat-render-tile', label: 'Splat Renderer: Tile-Based Compute', category: 'Splatting', run: () => setSplatRenderMode('tile') },
     { id: 'splat-sh-0', label: 'Splat Spherical Harmonics: Degree 0 (Diffuse)', category: 'Splatting', run: () => setShDegree(0) },
     { id: 'splat-sh-1', label: 'Splat Spherical Harmonics: Degree 1 (First-Order)', category: 'Splatting', run: () => setShDegree(1) },
     { id: 'splat-sh-2', label: 'Splat Spherical Harmonics: Degree 2 (Second-Order)', category: 'Splatting', run: () => setShDegree(2) },
     { id: 'splat-sh-3', label: 'Splat Spherical Harmonics: Degree 3 (Full View-Dependent)', category: 'Splatting', run: () => setShDegree(3) },
     { id: 'splat-flip-y', label: 'Splat Orientation: Toggle Flip Y-Axis', category: 'Splatting', run: () => setFlipSplatY((f) => !f) },
-    { id: 'splat-debug-off', label: 'Splat Debug: Off (Full Gaussian)', category: 'Splatting', run: () => setSplatDebug('off') },
-    { id: 'splat-debug-points', label: 'Splat Debug: Points (Centers)', category: 'Splatting', run: () => setSplatDebug('points') },
-    { id: 'splat-debug-sorted', label: 'Splat Debug: Points (Sorted Depth)', category: 'Splatting', run: () => setSplatDebug('points-sorted') },
+    ...Object.entries(SPLAT_DEBUG_LABELS).map(([mode, label]) => (
+      { id: `splat-debug-${mode}`, splatDebugMode: mode, label: `Splat Debug: ${label}`, category: 'Splatting', run: () => setSplatDebug(mode) }
+    )),
     { id: 'toggle-stats', label: 'Toggle Real-Time Performance HUD', category: 'View', run: () => setShowStats((s) => !s) },
     { id: 'reset-scene', label: 'Reset 3D Scene', category: 'Scene', run: handleResetScene },
     { id: 'help-shortcuts', label: 'View Keyboard Shortcuts', category: 'Help', run: () => setIsShortcutsOpen(true) },
@@ -800,6 +813,8 @@ export default function App() {
   const commandPaletteActions = allCommandPaletteActions.filter((action) => {
     if (action.example && !sceneFeatures.showExamples) return false
     if (action.category === 'Splatting' && !sceneFeatures.showSplatControls) return false
+    if (action.splatOption && !sceneFeatures.splatOptions[action.splatOption]) return false
+    if (action.splatDebugMode && !sceneFeatures.splatDebugModes.includes(action.splatDebugMode)) return false
     if (action.backend && !sceneFeatures.backends.includes(action.backend)) return false
     return true
   })
@@ -961,6 +976,7 @@ export default function App() {
             renderMode={renderMode}
           >
             <StatsOverlay stats={stats} showStats={showStats} />
+            {showTileDensity && <TileDensityLegend density={stats?.tileDensity} />}
           </ViewportCanvases>
         </div>
 

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react'
+import { splatOptionDisabledReason, SPLAT_DEBUG_LABELS } from '../scene-features.js'
 
 export function TopMenuBar({
   backend,
@@ -213,11 +214,11 @@ export function TopMenuBar({
                   <div className="menu-separator" />
                   <div className="menu-section-header">Splat Ordering & Culling</div>
                   {[
-                    { axis: 'Sort', value: splatSort, set: setSplatSort, opts: [
+                    { axis: 'Sort', option: 'sort', value: splatSort, set: setSplatSort, opts: [
                         { k: 'bitonic', l: 'Bitonic' },
                         { k: 'radix', l: 'Radix' },
                     ] },
-                    { axis: 'Reduction', value: splatReduction, set: setSplatReduction, opts: [
+                    { axis: 'Reduction', option: 'reduction', value: splatReduction, set: setSplatReduction, opts: [
                         { k: 'none', l: 'None' },
                         { k: 'culled', l: 'Culled' },
                         { k: 'coarse', l: 'Coarse', soon: true },
@@ -225,14 +226,16 @@ export function TopMenuBar({
                     ] },
                     { axis: 'Render', value: splatRenderMode, set: setSplatRenderMode, opts: [
                         { k: 'instanced', l: 'Instanced' },
-                        { k: 'tile', l: 'Tile', soon: true }, // compute tile renderer in progress
+                        { k: 'tile', l: 'Tile' },
                     ] },
-                  ].map((row) => (
-                    <div key={row.axis} className="splat-matrix-row">
+                  ].map((row) => {
+                    const rowDisabledReason = row.option ? splatOptionDisabledReason(sceneFeatures, row.option) : null
+                    return (
+                    <div key={row.axis} className="splat-matrix-row" title={rowDisabledReason || undefined}>
                       <span className="splat-matrix-axis">{row.axis}</span>
                       <div className="splat-matrix-options">
-                        {row.opts.map((o) => o.soon ? (
-                          <span key={o.k} title="Coming soon" className="splat-matrix-btn disabled">{o.l}</span>
+                        {row.opts.map((o) => (o.soon || rowDisabledReason) ? (
+                          <span key={o.k} title={rowDisabledReason || 'Coming soon'} className="splat-matrix-btn disabled">{o.l}</span>
                         ) : (
                           <button
                             key={o.k}
@@ -243,7 +246,8 @@ export function TopMenuBar({
                         ))}
                       </div>
                     </div>
-                  ))}
+                    )
+                  })}
 
                   <div className="menu-separator" />
                   <div className="menu-section-header">Spherical Harmonics (SH)</div>
@@ -275,27 +279,17 @@ export function TopMenuBar({
 
                   <div className="menu-separator" />
                   <div className="menu-section-header">Splat Debug</div>
-                  <a
-                    href="#"
-                    className={splatDebug === 'off' ? 'active-item' : ''}
-                    onClick={(e) => { e.preventDefault(); setSplatDebug('off'); setActiveMenu(null) }}
-                  >
-                    Off (Full Splats)
-                  </a>
-                  <a
-                    href="#"
-                    className={splatDebug === 'points' ? 'active-item' : ''}
-                    onClick={(e) => { e.preventDefault(); setSplatDebug('points'); setActiveMenu(null) }}
-                  >
-                    Points (Centers)
-                  </a>
-                  <a
-                    href="#"
-                    className={splatDebug === 'points-sorted' ? 'active-item' : ''}
-                    onClick={(e) => { e.preventDefault(); setSplatDebug('points-sorted'); setActiveMenu(null) }}
-                  >
-                    Points (Sorted Depth)
-                  </a>
+                  {/* Only the active renderer's own debug views are listed. */}
+                  {sceneFeatures.splatDebugModes.map((mode) => (
+                    <a
+                      key={mode}
+                      href="#"
+                      className={splatDebug === mode ? 'active-item' : ''}
+                      onClick={(e) => { e.preventDefault(); setSplatDebug(mode); setActiveMenu(null) }}
+                    >
+                      {SPLAT_DEBUG_LABELS[mode]}
+                    </a>
+                  ))}
                 </>
               )}
 

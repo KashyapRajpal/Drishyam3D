@@ -167,14 +167,15 @@ export function FloatingControlBar({
       )}
 
       {/* Splat Debug Toggle */}
-      {sceneFeatures.showSplatControls && (
+      {sceneFeatures.showSplatControls && sceneFeatures.splatDebugModes.length > 1 && (
         <button
           type="button"
           className={`floating-button ${splatDebug !== 'off' ? 'active' : ''}`}
           title={`Splat Debug Mode: ${splatDebug}`}
           onClick={() => {
-            const next = splatDebug === 'off' ? 'points' : splatDebug === 'points' ? 'points-sorted' : 'off'
-            setSplatDebug(next)
+            // Cycle through the active renderer's own debug views.
+            const modes = sceneFeatures.splatDebugModes
+            setSplatDebug(modes[(modes.indexOf(splatDebug) + 1) % modes.length])
           }}
         >
           <span className="button-icon">🪄</span>

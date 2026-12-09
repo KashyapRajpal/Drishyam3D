@@ -3,6 +3,11 @@
  *
  * rotX = pitch (radians), rotY = yaw (radians), zoom = camera distance.
  * sh = evaluated SH degree (0 flat … 3 full). reduction = 'none' | 'culled'.
+ * render = 'instanced' (default) | 'tile'. sort = 'bitonic' (default) | 'radix'.
+ * goldenOf = compare against another case's golden instead of owning one — how
+ * the tile renderer is checked against the instanced renderer (its oracle).
+ * Such cases never write goldens. threshold = per-case override of the
+ * mismatch fraction.
  *
  * Edit freely — each case is one golden image. Names must be filesystem-safe.
  */
@@ -21,4 +26,17 @@ export const cases = [
     // --- Culled reduction: should match None from angles that keep the scene on-screen ---
     { name: 'front-sh3-culled',  rotX: 0.0,  rotY: 0.0,          zoom: 5, sh: 3, reduction: 'culled' },
     { name: 'threeq-sh3-culled', rotX: 0.4,  rotY: 0.8,          zoom: 5, sh: 3, reduction: 'culled' },
+
+    // --- Radix sort vs the bitonic oracle (radix must be a stable LSD sort) ---
+    { name: 'radix-threeq-sh3', rotX: 0.4, rotY: 0.8,         zoom: 5, sh: 3, reduction: 'none', sort: 'radix', goldenOf: 'threeq-sh3-none' },
+    { name: 'radix-side-sh3',   rotX: 0.0, rotY: Math.PI / 2, zoom: 5, sh: 3, reduction: 'none', sort: 'radix', goldenOf: 'side-sh3-none' },
+
+    // --- Tile renderer vs the instanced oracle at the same pose ---
+    // Tile accumulates in f32 and quantises once; instanced quantises every
+    // 8-bit blend, so expect small colour drift rather than an exact match.
+    { name: 'tile-front-sh3',  rotX: 0.0, rotY: 0.0,         zoom: 5, sh: 3, reduction: 'none', render: 'tile', goldenOf: 'front-sh3-none' },
+    { name: 'tile-side-sh3',   rotX: 0.0, rotY: Math.PI / 2, zoom: 5, sh: 3, reduction: 'none', render: 'tile', goldenOf: 'side-sh3-none' },
+    { name: 'tile-threeq-sh3', rotX: 0.4, rotY: 0.8,         zoom: 5, sh: 3, reduction: 'none', render: 'tile', goldenOf: 'threeq-sh3-none' },
+    { name: 'tile-top-sh3',    rotX: 1.1, rotY: 0.0,         zoom: 5, sh: 3, reduction: 'none', render: 'tile', goldenOf: 'top-sh3-none' },
+    { name: 'tile-threeq-sh0', rotX: 0.4, rotY: 0.8,         zoom: 5, sh: 0, reduction: 'none', render: 'tile', goldenOf: 'threeq-sh0-none' },
 ];

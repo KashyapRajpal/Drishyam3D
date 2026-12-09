@@ -1,4 +1,4 @@
-import { getSceneFeatures, sceneKindFromAsset } from '../ui/src/scene-features.js'
+import { getSceneFeatures, sceneKindFromAsset, splatOptionDisabledReason, SPLAT_DEBUG_LABELS } from '../ui/src/scene-features.js'
 
 describe('getSceneFeatures', () => {
   test.each(['primitive', 'cornell', 'sample'])('%s scene offers examples, shapes and every render mode', (sceneKind) => {
@@ -40,6 +40,43 @@ describe('getSceneFeatures', () => {
     const f = getSceneFeatures({ sceneKind: 'mesh', backend: 'webgpu', hasRayScene: true, hasHybridScene: true })
     expect(f.backends).toEqual(['webgpu'])
     expect(f.showSplatControls).toBe(false)
+  })
+})
+
+describe('splat renderer options', () => {
+  test('instanced splats enable sort and reduction, and offer only implemented debug views', () => {
+    const f = getSceneFeatures({ sceneKind: 'splat', backend: 'webgpu', splatRenderMode: 'instanced' })
+    expect(f.splatOptions).toEqual({ sort: true, reduction: true })
+    expect(f.splatDebugModes).toEqual(['off', 'points'])
+    expect(splatOptionDisabledReason(f, 'sort')).toBeNull()
+  })
+
+  test('tile splats disable sort/reduction and swap in the tile debug views', () => {
+    const f = getSceneFeatures({ sceneKind: 'splat', backend: 'webgpu', splatRenderMode: 'tile' })
+    expect(f.showSplatControls).toBe(true)
+    expect(f.splatOptions).toEqual({ sort: false, reduction: false })
+    expect(f.splatDebugModes).toEqual(['off', 'tile-density'])
+    expect(splatOptionDisabledReason(f, 'reduction')).toMatch(/Tile renderer/)
+  })
+
+  test('points-sorted is not offered — no renderer implements it', () => {
+    for (const splatRenderMode of ['instanced', 'tile']) {
+      const f = getSceneFeatures({ sceneKind: 'splat', backend: 'webgpu', splatRenderMode })
+      expect(f.splatDebugModes).not.toContain('points-sorted')
+    }
+  })
+
+  test('every offered debug mode has a label', () => {
+    for (const splatRenderMode of ['instanced', 'tile']) {
+      const f = getSceneFeatures({ sceneKind: 'splat', backend: 'webgpu', splatRenderMode })
+      for (const mode of f.splatDebugModes) expect(SPLAT_DEBUG_LABELS[mode]).toBeTruthy()
+    }
+  })
+
+  test('non-splat scenes offer no splat debug views', () => {
+    const f = getSceneFeatures({ sceneKind: 'gltf', backend: 'webgpu', splatRenderMode: 'tile' })
+    expect(f.splatOptions).toEqual({ sort: true, reduction: true })
+    expect(f.splatDebugModes).toEqual([])
   })
 })
 
