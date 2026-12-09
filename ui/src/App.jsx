@@ -36,6 +36,7 @@ import {
   mergeHybridLight,
 } from './ray-control-state.js'
 import { openTextFile, saveTextFile } from './lib/fileAccess.js'
+import { getSceneFeatures, sceneKindFromAsset } from './scene-features.js'
 import { ViewportCanvases } from './components/ViewportCanvases.jsx'
 import { RayTracingControls } from './components/RayTracingControls.jsx'
 import { FloatingControlBar } from './components/FloatingControlBar.jsx'
@@ -109,7 +110,8 @@ export default function App() {
   const [textured, setTextured] = useState(false)
   const [currentShape, setCurrentShape] = useState('cube')
   const [hasModelLoaded, setHasModelLoaded] = useState(false)
-  const [splatLoaded, setSplatLoaded] = useState(false)
+  const [sceneKind, setSceneKind] = useState('primitive')
+  const splatLoaded = sceneKind === 'splat'
   const [splatDebug, setSplatDebug] = useState('off')
   const [shDegree, setShDegree] = useState(3)
   const [splatRenderMode, setSplatRenderMode] = useState('instanced')
@@ -305,7 +307,7 @@ export default function App() {
     setHasModelLoaded(false)
     setCurrentShape(pendingActionRef.current ? null : 'cube')
     setTextured(false)
-    setSplatLoaded(false)
+    setSceneKind('primitive')
     setSplatDebug('off')
     setShDegree(3)
     setSplatRenderMode('instanced')
@@ -403,10 +405,12 @@ export default function App() {
       setHasRayScene(true)
       setHasHybridScene(true)
       setHasModelLoaded(true)
+      setSceneKind('sample')
       setCurrentShape(null)
       setError(null)
       return drawable
     } catch (err) {
+      setSceneKind('primitive')
       setCurrentShape('cube')
       setError(`Sample GLTF Error: ${err?.message || String(err)}`)
     }
@@ -450,7 +454,7 @@ export default function App() {
       await coordinator.setRenderMode('raytrace-cpu')
       coordinator.setRayTracingSettings(raySettings)
       setHasModelLoaded(true)
-      setSplatLoaded(false)
+      setSceneKind('cornell')
       setCurrentShape(null)
       setHasRayScene(true)
       setHasHybridScene(false)
@@ -474,7 +478,7 @@ export default function App() {
       await coordinator.setRenderMode('raytrace-gpu')
       coordinator.setRayTracingSettings(raySettings)
       setHasModelLoaded(true)
-      setSplatLoaded(false)
+      setSceneKind('cornell')
       setCurrentShape(null)
       setHasRayScene(true)
       setHasHybridScene(false)
@@ -529,7 +533,7 @@ export default function App() {
       await rayCoordinatorRef.current?.setSceneAsset(rayTraceable ? drawable : null)
       setHasRayScene(rayTraceable)
       setHasHybridScene(rayTraceable)
-      setSplatLoaded(kind === 'splat')
+      setSceneKind(sceneKindFromAsset(kind))
       setHasModelLoaded(true)
       setError(null)
     } catch (err) {
@@ -553,7 +557,7 @@ export default function App() {
       setHasModelLoaded(false)
       setCurrentShape('cube')
       setTextured(false)
-      setSplatLoaded(false)
+      setSceneKind('primitive')
       setSplatDebug('off')
       setError(null)
     } catch (err) {
@@ -760,18 +764,20 @@ export default function App() {
     }
   }
 
-  const commandPaletteActions = [
+  const sceneFeatures = getSceneFeatures({ sceneKind, backend, hasRayScene, hasHybridScene })
+
+  const allCommandPaletteActions = [
     { id: 'mode-view', label: 'Switch to Minimal View Mode', category: 'Layout', run: () => setUiMode('view') },
     { id: 'mode-edit', label: 'Switch to Edit Studio Mode', category: 'Layout', run: () => setUiMode('edit') },
-    { id: 'cornell-cpu', label: 'Load Cornell Box (CPU Path Tracing)', category: 'Ray Tracing', run: handleLoadCornellBox },
-    { id: 'cornell-gpu', label: 'Load Cornell Box (GPU Path Tracing)', category: 'Ray Tracing', run: handleLoadGpuCornellBox },
+    { id: 'cornell-cpu', label: 'Load Cornell Box (CPU Path Tracing)', category: 'Ray Tracing', example: true, run: handleLoadCornellBox },
+    { id: 'cornell-gpu', label: 'Load Cornell Box (GPU Path Tracing)', category: 'Ray Tracing', example: true, run: handleLoadGpuCornellBox },
     { id: 'load-sample-raster', label: 'Load Sample glTF Model (Raster)', category: 'Assets', run: handleLoadSample },
-    { id: 'load-sample-shadows', label: 'Load Sample glTF Model (Ray-Traced Shadows)', category: 'Ray Tracing', run: handleLoadSampleWithHybridShadows },
+    { id: 'load-sample-shadows', label: 'Load Sample glTF Model (Ray-Traced Shadows)', category: 'Ray Tracing', example: true, run: handleLoadSampleWithHybridShadows },
     { id: 'load-folder', label: 'Load Asset Folder (GLTF / PLY)', category: 'Assets', run: handleLoadAssetFolder },
     { id: 'open-file', label: 'Open Local Shader/Script File...', category: 'File', shortcut: '⌘O', run: handleOpenLocalFile },
     { id: 'save-file', label: 'Save Active File to Disk', category: 'File', shortcut: '⌘S', run: handleSaveActiveFile },
-    { id: 'backend-gpu', label: 'Switch Renderer to WebGPU', category: 'Engine', run: () => setBackend('webgpu') },
-    { id: 'backend-gl', label: 'Switch Renderer to WebGL', category: 'Engine', run: () => setBackend('webgl') },
+    { id: 'backend-gpu', label: 'Switch Renderer to WebGPU', category: 'Engine', backend: 'webgpu', run: () => setBackend('webgpu') },
+    { id: 'backend-gl', label: 'Switch Renderer to WebGL', category: 'Engine', backend: 'webgl', run: () => setBackend('webgl') },
     { id: 'splat-sort-bitonic', label: 'Splat Sort: GPU Bitonic', category: 'Splatting', run: () => setSplatSort('bitonic') },
     { id: 'splat-sort-radix', label: 'Splat Sort: GPU Radix', category: 'Splatting', run: () => setSplatSort('radix') },
     { id: 'splat-reduct-none', label: 'Splat Culling: None', category: 'Splatting', run: () => setSplatReduction('none') },
@@ -790,6 +796,12 @@ export default function App() {
     { id: 'reset-scene', label: 'Reset 3D Scene', category: 'Scene', run: handleResetScene },
     { id: 'help-shortcuts', label: 'View Keyboard Shortcuts', category: 'Help', run: () => setIsShortcutsOpen(true) },
   ]
+  const commandPaletteActions = allCommandPaletteActions.filter((action) => {
+    if (action.example && !sceneFeatures.showExamples) return false
+    if (action.category === 'Splatting' && !sceneFeatures.showSplatControls) return false
+    if (action.backend && !sceneFeatures.backends.includes(action.backend)) return false
+    return true
+  })
 
   const visibleShaderFiles = useMemo(() => {
     return Object.fromEntries(
@@ -812,9 +824,10 @@ export default function App() {
 
   const activeFileReadOnly = activeTabPath.includes('/engine/')
 
-  const rayTracingControlsContent = (
+  const rayTracingControlsContent = sceneFeatures.renderModes.length > 1 && (
     <RayTracingControls
       backend={backend}
+      availableModes={sceneFeatures.renderModes}
       renderMode={renderMode}
       hasRayScene={hasRayScene}
       hasHybridScene={hasHybridScene}
@@ -841,7 +854,7 @@ export default function App() {
             setUiMode={setUiMode}
             backend={backend}
             setBackend={setBackend}
-            splatLoaded={splatLoaded}
+            sceneFeatures={sceneFeatures}
             splatDebug={splatDebug}
             setSplatDebug={setSplatDebug}
             showStats={showStats}
@@ -871,9 +884,10 @@ export default function App() {
           textured={textured}
           setTextured={setTextured}
           currentShape={currentShape}
+          sceneFeatures={sceneFeatures}
           onSelectShape={(shape) => {
             setHasModelLoaded(false)
-            setSplatLoaded(false)
+            setSceneKind('primitive')
             setCurrentShape(shape)
           }}
           splatLoaded={splatLoaded}

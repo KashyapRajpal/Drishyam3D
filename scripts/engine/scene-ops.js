@@ -184,6 +184,7 @@ export async function loadShape({ engine, geometryFactory, shape, textured }) {
 export async function resetScene({ engine, geometryFactory }) {
     const cube = geometryFactory.createCube();
     engine.scene.loadGeometry(cube);
+    engine.camera?.reset?.();
 }
 
 export async function loadSplatFile({ engine, file, flipY = true }) {

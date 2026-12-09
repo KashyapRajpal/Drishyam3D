@@ -138,9 +138,14 @@ html, body, #root {
   color: #38bdf8;
 }
 
-.floating-badge:hover {
+.floating-badge:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.16);
   color: #fff;
+}
+
+/* Backend is locked while the loaded asset only supports one (e.g. splats → WebGPU). */
+.floating-badge:disabled {
+  cursor: default;
 }
 
 /* Floating Mode Selector Dropdown */

@@ -8,6 +8,7 @@ export function TopMenuBar({
   textured,
   setTextured,
   currentShape,
+  sceneFeatures,
   onSelectShape,
   splatLoaded,
   splatDebug,
@@ -103,7 +104,8 @@ export function TopMenuBar({
           )}
         </div>
 
-        {/* EXAMPLES MENU */}
+        {/* EXAMPLES MENU — hidden while a user asset is loaded */}
+        {sceneFeatures.showExamples && (
         <div className="menu-container">
           <button
             type="button"
@@ -138,8 +140,10 @@ export function TopMenuBar({
             </div>
           )}
         </div>
+        )}
 
-        {/* SHAPES MENU */}
+        {/* SHAPES MENU — hidden while a user asset is loaded */}
+        {sceneFeatures.showShapes && (
         <div className="menu-container">
           <button
             type="button"
@@ -171,6 +175,7 @@ export function TopMenuBar({
             </div>
           )}
         </div>
+        )}
 
         {/* RENDER ENGINE MENU */}
         <div className="menu-container">
@@ -184,22 +189,26 @@ export function TopMenuBar({
           {activeMenu === 'render' && (
             <div className="dropdown-content wider-dropdown">
               <div className="menu-section-header">Backend</div>
-              <a
-                href="#"
-                className={backend === 'webgpu' && renderMode === 'raster' ? 'active-item' : ''}
-                onClick={(e) => { e.preventDefault(); setBackend('webgpu'); setActiveMenu(null) }}
-              >
-                ⚡ WebGPU Backend
-              </a>
-              <a
-                href="#"
-                className={backend === 'webgl' && renderMode === 'raster' ? 'active-item' : ''}
-                onClick={(e) => { e.preventDefault(); setBackend('webgl'); setActiveMenu(null) }}
-              >
-                🌐 WebGL Backend
-              </a>
+              {sceneFeatures.backends.includes('webgpu') && (
+                <a
+                  href="#"
+                  className={backend === 'webgpu' && renderMode === 'raster' ? 'active-item' : ''}
+                  onClick={(e) => { e.preventDefault(); setBackend('webgpu'); setActiveMenu(null) }}
+                >
+                  ⚡ WebGPU Backend
+                </a>
+              )}
+              {sceneFeatures.backends.includes('webgl') && (
+                <a
+                  href="#"
+                  className={backend === 'webgl' && renderMode === 'raster' ? 'active-item' : ''}
+                  onClick={(e) => { e.preventDefault(); setBackend('webgl'); setActiveMenu(null) }}
+                >
+                  🌐 WebGL Backend
+                </a>
+              )}
 
-              {splatLoaded && (
+              {sceneFeatures.showSplatControls && (
                 <>
                   <div className="menu-separator" />
                   <div className="menu-section-header">Splat Ordering & Culling</div>

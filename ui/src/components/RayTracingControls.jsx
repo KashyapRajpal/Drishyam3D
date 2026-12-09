@@ -65,6 +65,7 @@ function VectorControl({ label, value, min, max, step, onChange }) {
 
 export function RayTracingControls({
   backend,
+  availableModes,
   renderMode,
   hasRayScene,
   hasHybridScene,
@@ -85,7 +86,7 @@ export function RayTracingControls({
   return (
     <>
       <div className="menu-label ray-menu-label">Render Mode</div>
-      {MODES.map((mode) => {
+      {MODES.filter((mode) => !availableModes || availableModes.includes(mode.value)).map((mode) => {
         const capability = capabilities?.[mode.value]
         const isUnavailable = capability && capability.available === false
         const hint = isUnavailable
