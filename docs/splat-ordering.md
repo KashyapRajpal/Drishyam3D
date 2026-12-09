@@ -32,6 +32,10 @@ re-sorts every splat by **view-space depth**, back-to-front, **every frame**
 [splat-radix-sort.wgsl](../assets/shaders/splat-radix-sort.wgsl) sort) because the order changes the
 instant the camera rotates. The sort dominates the frame at scale — the whole motivation for both
 the tile renderer and this ordering work. (The bitonic sort it replaced was `O(N log²N)`.)
+The instanced renderer skips the keys/reduction/sort dispatches on a frame whose view and
+projection are bit-identical (`Object.is` per element) to the last sorted frame for the same
+drawable and reduction, reusing the index buffer and indirect args already on the GPU
+(`SplatRenderer._orderFor`; `invalidateOrder()` forces a re-sort).
 
 ### The trap: a spatial structure is not a sorted order
 

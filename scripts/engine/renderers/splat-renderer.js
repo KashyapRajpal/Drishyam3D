@@ -13,6 +13,7 @@
  */
 import { Renderer } from './renderer.js';
 import { createUniformBuffer } from '../webgpu-helpers.js';
+import { matrixEquals } from '../matrix.js';
 import {
     createSplatRenderPipeline,
     createSplatDebugPipeline,
@@ -63,6 +64,19 @@ export class SplatRenderer extends Renderer {
 
         this.renderBindGroup = null;
         this.debugBindGroup = null;
+
+        // Inputs of the last completed ordering run and its result (see _orderFor).
+        // The matrix copies are Float64 and kept in place, so skipped frames allocate nothing.
+        this.orderCache = {
+            valid: false,
+            drawable: null,
+            count: 0,
+            sortBackend: null,
+            reduction: null,
+            view: new Float64Array(16),
+            projection: new Float64Array(16),
+            result: null,
+        };
     }
 
     init() {
@@ -78,6 +92,7 @@ export class SplatRenderer extends Renderer {
         this.debugPipeline = createSplatDebugPipeline(this.device, splatWgsl, this.format);
         this.radixSort.setShaders(sortWgsl, radixWgsl);
         if (cullWgsl) this.culledReduction.setShaders(cullWgsl);
+        this.invalidateOrder();
     }
 
     /** 'off' | 'points' | 'normals'; anything else is 'off'. */
@@ -99,6 +114,7 @@ export class SplatRenderer extends Renderer {
     /** Select the reduction axis: 'none' (passthrough) or 'culled' (frustum cull). */
     setReduction(mode) {
         this.reduction = mode === 'culled' ? this.culledReduction : this.noneReduction;
+        this.invalidateOrder();
     }
 
     /** Debug info for the stats overlay: active sort/reduction + visible-splat count. */
@@ -118,6 +134,8 @@ export class SplatRenderer extends Renderer {
     prepare(drawable) {
         this.renderBindGroup = null;
         this.debugBindGroup = null;
+        // Rebuilt sort/reduction buffers are new, so the last order is void.
+        this.invalidateOrder();
         if (!drawable || drawable.kind !== 'splat' || !drawable.count || !drawable.shBuffer) return;
         if (!this.renderPipeline || !this.renderParamsBuffer) return;
 
@@ -188,7 +206,7 @@ export class SplatRenderer extends Renderer {
 
         // Sort back-to-front; the active reduction may mask culled keys mid-sort and
         // return indirect draw args (see docs/splat-ordering.md).
-        const sortResult = this.sortBackend.run(frame, drawable, this.reduction);
+        const sortResult = this._orderFor(frame, drawable);
 
         // --- Blend pass (instanced billboards, back-to-front) ---
         // Timed as 'render': with no early-out, every splat rasterizes its full
@@ -209,6 +227,58 @@ export class SplatRenderer extends Renderer {
         pass.end();
     }
 
+    /**
+     * The ordering for this frame. The sort and reduction write GPU buffers that
+     * persist between frames, so when the inputs match the last completed run the
+     * dispatches are skipped and that run's index buffer and indirect args are drawn
+     * again. The same inputs yield the same buffers, so the drawn order is unchanged.
+     *
+     * Inputs: drawable identity and count, active sort backend, active reduction,
+     * and the view and projection matrices (culling reads the frustum from both).
+     * Anything else that rewrites those buffers goes through prepare() or
+     * invalidateOrder().
+     */
+    _orderFor(frame, drawable) {
+        const { viewMatrix, projectionMatrix } = frame;
+        const c = this.orderCache;
+        if (c.valid && c.drawable === drawable && c.count === drawable.count
+            && c.sortBackend === this.sortBackend && c.reduction === this.reduction
+            && matrixEquals(c.view, viewMatrix) && matrixEquals(c.projection, projectionMatrix)) {
+            return c.result;
+        }
+        // Marked invalid before run(): if it throws, the next frame must not reuse a partial order.
+        c.valid = false;
+        const result = this.sortBackend.run(frame, drawable, this.reduction);
+        c.drawable = drawable;
+        c.count = drawable.count;
+        c.sortBackend = this.sortBackend;
+        c.reduction = this.reduction;
+        // Copies, not references: the live matrices may be reused, and the CPU frustum
+        // planes are built from these doubles, so the compare is exact at that precision.
+        for (let i = 0; i < 16; i++) {
+            c.view[i] = viewMatrix[i];
+            c.projection[i] = projectionMatrix[i];
+        }
+        c.result = result;
+        c.valid = true;
+        return result;
+    }
+
+    /**
+     * Force the next frame to re-run the ordering. Call after rewriting the
+     * drawable's storage buffer in place (same drawable object, new contents),
+     * which the cache inputs cannot observe. Y-flip does not need this: it builds a
+     * new drawable object, which fails the drawable check in _orderFor().
+     */
+    invalidateOrder() {
+        const c = this.orderCache;
+        c.valid = false;
+        c.drawable = null;
+        c.sortBackend = null;
+        c.reduction = null;
+        c.result = null;
+    }
+
     releaseDrawable(drawable) {
         // The storage and SH buffers are owned by the drawable (created by the facade).
         if (drawable?.storageBuffer?.destroy) drawable.storageBuffer.destroy();
@@ -218,6 +288,7 @@ export class SplatRenderer extends Renderer {
         this.culledReduction.releaseDrawable(drawable);
         this.renderBindGroup = null;
         this.debugBindGroup = null;
+        this.invalidateOrder();
     }
 
     destroy() {
