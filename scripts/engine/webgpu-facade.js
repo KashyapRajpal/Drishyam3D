@@ -192,15 +192,13 @@ export async function initWebGPUEngine({ canvas, shaderSources, scriptSource, on
      * @returns {{ kind: 'splat', storageBuffer: GPUBuffer, shBuffer: GPUBuffer,
      *            shDegree: number, count: number, bounds: object|null }}
      */
-    // Off-main-thread parse/mirror/pack. The client owns a Worker (with a
-    // synchronous fallback) that parses and packs the file; it keeps no copy of
-    // the cloud afterwards. Lazily imported so the `import.meta`-bearing worker
-    // module never enters Jest's babel graph (cf. geometry.js's `new Function` dodge).
-    // Cached as a promise so overlapping first loads share one client (and one Worker).
-    let splatLoaderPromise = null;
+    // Off-main-thread parse/mirror/pack. The shared client (the same one scene-ops
+    // uses for mesh PLY) owns a Worker, with a synchronous fallback, and keeps no
+    // copy of the cloud afterwards. Lazily imported so the `import.meta`-bearing
+    // worker module never enters Jest's babel graph (cf. geometry.js's `new Function` dodge).
+    // The shared client outlives this engine: destroy() does not terminate it.
     function getSplatLoader() {
-        splatLoaderPromise ??= import('./splat-loader-client.js').then((mod) => mod.createSplatLoaderClient());
-        return splatLoaderPromise;
+        return import('./splat-loader-client.js').then((mod) => mod.getSharedSplatLoader());
     }
 
     // The splat cloud currently loaded: its drawable and the Y-flip it was built
@@ -286,12 +284,14 @@ export async function initWebGPUEngine({ canvas, shaderSources, scriptSource, on
      * @param {{ flipY?: boolean }} [opts] flipY reflects the scene about the XZ
      *        plane (default true — most captures are stored y-down).
      * @returns {Promise<object|null>} the loaded splat drawable, or null when a
-     *        newer load started before this one finished.
+     *        newer load started before this one finished or the engine was destroyed meanwhile.
      */
     async function loadSplats(arrayBuffer, { flipY = true } = {}) {
+        if (destroyed) throw new Error('WebGPU engine has been destroyed.');
         const epoch = ++splatEpoch;
         const loader = await getSplatLoader();
         const payload = await loader.load(arrayBuffer, flipY);
+        // destroy() bumps splatEpoch, so a load still in flight at teardown is dropped here.
         if (epoch !== splatEpoch) return null;
         return installSplatDrawable(payload, flipY);
     }
@@ -585,7 +585,10 @@ export async function initWebGPUEngine({ canvas, shaderSources, scriptSource, on
         destroy: () => {
             if (destroyed) return;
             destroyed = true;
-            splatLoaderPromise?.then((loader) => loader.destroy(), () => {});
+            // Invalidates in-flight splat loads and flips. The shared loader client is
+            // not destroyed: it also serves scene-ops and later engines.
+            splatEpoch++;
+            splatFlipSeq++;
             scene.destroy();
             camera.destroy();
             rayState = null;

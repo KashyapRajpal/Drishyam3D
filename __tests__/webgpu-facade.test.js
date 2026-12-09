@@ -4,7 +4,7 @@ const mockRaster = { current: null };
 // Stands in for the Worker client: the real one uses import.meta, which Jest cannot parse.
 const mockSplatLoader = { load: jest.fn(), destroy: jest.fn() };
 jest.mock('../scripts/engine/splat-loader-client.js', () => ({
-  createSplatLoaderClient: () => mockSplatLoader,
+  getSharedSplatLoader: () => mockSplatLoader,
 }));
 
 const mockScene = {
@@ -493,5 +493,44 @@ describe('WebGPU facade splat flip and teardown', () => {
     expect(gpu.destroy).toHaveBeenCalledTimes(1);
     expect(mockScene.destroy).toHaveBeenCalledTimes(1);
     expect(mockScene.destroy.mock.invocationCallOrder[0]).toBeLessThan(gpu.destroy.mock.invocationCallOrder[0]);
+  });
+
+  test('destroy leaves the shared splat loader running for scene-ops and the next engine', async () => {
+    const gpu = createFakeGpu();
+    const engine = await bootWithGpu(gpu);
+    mockSplatLoader.load.mockResolvedValueOnce(makeSplatPayload(4, 0));
+    await engine.loadSplats(new ArrayBuffer(8), { flipY: false });
+
+    engine.destroy();
+
+    expect(mockSplatLoader.destroy).not.toHaveBeenCalled();
+  });
+
+  test('a splat load still in flight at destroy is dropped without touching the scene', async () => {
+    const gpu = createFakeGpu();
+    const engine = await bootWithGpu(gpu);
+    let resolveLoad;
+    mockSplatLoader.load.mockReturnValueOnce(new Promise((resolve) => { resolveLoad = resolve; }));
+
+    const pending = engine.loadSplats(new ArrayBuffer(8));
+    await new Promise((resolve) => setTimeout(resolve, 0)); // let the dynamic import reach load()
+    expect(mockSplatLoader.load).toHaveBeenCalledTimes(1);
+    engine.destroy();
+    mockScene.loadGeometry.mockClear();
+    resolveLoad(makeSplatPayload(3, 0));
+
+    expect(await pending).toBeNull();
+    expect(mockScene.loadGeometry).not.toHaveBeenCalled();
+    expect(mockSplatLoader.destroy).not.toHaveBeenCalled();
+  });
+
+  test('loading splats on a destroyed engine throws instead of installing into the released scene', async () => {
+    const gpu = createFakeGpu();
+    const engine = await bootWithGpu(gpu);
+    engine.destroy();
+    mockScene.loadGeometry.mockClear(); // drop the boot-time cube
+
+    await expect(engine.loadSplats(new ArrayBuffer(8))).rejects.toThrow(/destroyed/);
+    expect(mockScene.loadGeometry).not.toHaveBeenCalled();
   });
 });
