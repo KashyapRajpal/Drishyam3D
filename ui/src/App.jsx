@@ -1,8 +1,8 @@
-import React, { useState, useRef } from 'react'
+import React, { useState, useRef, useCallback } from 'react'
 import logoJpg from '@assets/logo/drishyam3d_logo.jpg'
 import { loadPowerPreference, savePowerPreference } from './lib/gpuPreference.js'
 import { buildPaletteActions, filterPaletteActions } from './lib/commandPaletteActions.js'
-import { getSceneFeatures } from './scene-features.js'
+import { getSceneFeatures, lightGizmoVisible } from './scene-features.js'
 import { useEditorFiles } from './hooks/useEditorFiles.js'
 import { useRayCoordinator, useViewportResize } from './hooks/useRayCoordinator.js'
 import { useEngine } from './hooks/useEngine.js'
@@ -28,6 +28,10 @@ import { CommandPalette } from './components/CommandPalette.jsx'
 import { ShortcutsModal } from './components/ShortcutsModal.jsx'
 import { MinimalLegend } from './components/MinimalLegend.jsx'
 import { TileDensityLegend } from './components/TileDensityLegend.jsx'
+import { LightGizmo } from './components/LightGizmo.jsx'
+
+// Keeps off-screen light markers clear of the View-mode floating toolbar.
+const VIEW_MODE_GIZMO_INSET = Object.freeze({ top: 104 })
 
 export default function App() {
   const isVisualTest = typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('test')
@@ -88,6 +92,10 @@ export default function App() {
 
   const sceneFeatures = getSceneFeatures({ sceneKind, backend, hasRayScene, hasHybridScene, splatRenderMode, renderMode })
   const postEffectIds = sceneFeatures.postEffects
+  const showLightGizmo = lightGizmoVisible({ features: sceneFeatures, relightEnabled: splatRelight.relight.enabled, isVisualTest })
+  // Stable, so the gizmo's per-frame loop is not restarted on every render.
+  const getViewState = useCallback(() => engineRef.current?.scene?.getViewState?.() ?? null, [])
+  const changeRelightLight = (light) => splatRelight.updateRelight({ light })
   const post = usePostEffects({ engineRef, engineReady, postEffectIds })
 
   const commandPaletteActions = filterPaletteActions(buildPaletteActions({
@@ -260,6 +268,14 @@ export default function App() {
               />
             )}
             {showTileDensity && <TileDensityLegend density={stats?.tileDensity} />}
+            {showLightGizmo && (
+              <LightGizmo
+                light={splatRelight.relight.light}
+                getViewState={getViewState}
+                onChange={changeRelightLight}
+                edgeInset={uiMode === 'view' ? VIEW_MODE_GIZMO_INSET : undefined}
+              />
+            )}
           </ViewportCanvases>
         </div>
 

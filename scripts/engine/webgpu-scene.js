@@ -31,6 +31,9 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
     let then = 0;
     let fpsAccum = 0, fpsCount = 0, displayFps = 0, displayMs = 0;
     let rafPending = false; // Guard against rAF loop accumulation
+    // Matrices of the last rendered frame, for screen-space overlays (getViewState).
+    let viewState = null;
+    let viewFrame = 0;
 
     // Real frame-time measurement (CPU) + per-pass GPU timing (timestamp queries).
     let lastFrameTime = 0;
@@ -215,6 +218,14 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
 
         camera.updateViewMatrix();
         const viewMatrix = camera.getViewMatrix();
+        viewState = {
+            frame: ++viewFrame,
+            viewMatrix,
+            projectionMatrix,
+            width,
+            height,
+            bounds: current.bounds ?? null,
+        };
 
         // The user script mutates sceneState.modelViewMatrix as the model matrix.
         sceneState.modelViewMatrix = createIdentityMatrix();
@@ -439,6 +450,14 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
         },
 
         getRenderMode: () => renderMode,
+
+        /**
+         * The view/projection of the last rendered frame plus the drawn
+         * drawable's bounds, for overlays that must line up with the image
+         * (the light gizmo). `frame` increments per rendered frame; null until
+         * the first frame. width/height are canvas pixels (= CSS pixels here).
+         */
+        getViewState: () => viewState,
 
         setRayTracingSettings(partial) {
             rayTraceRenderer.setSettings(partial);

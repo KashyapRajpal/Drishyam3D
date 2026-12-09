@@ -359,3 +359,28 @@ describe('WebGPU scene post-processing', () => {
     expect(passes).toHaveLength(0);
   });
 });
+
+describe('WebGPU scene view state', () => {
+  let scheduled;
+
+  beforeEach(() => {
+    scheduled = [];
+    global.requestAnimationFrame = jest.fn((callback) => { scheduled.push(callback); return scheduled.length; });
+  });
+
+  test('getViewState exposes the last rendered frame matrices and bounds', () => {
+    const { scene, splat } = setup();
+    expect(scene.getViewState()).toBeNull();
+    const bounds = { center: [1, 2, 3], radius: 2 };
+    scene.loadGeometry({ kind: 'splat', count: 4, bounds });
+    scene.start();
+    scheduled.shift()(16);
+    const first = scene.getViewState();
+    const frame = splat.record.mock.calls.at(-1)[0];
+    expect(first).toEqual(expect.objectContaining({ width: 80, height: 60, bounds }));
+    expect(first.viewMatrix).toBe(frame.viewMatrix);
+    expect(first.projectionMatrix).toBe(frame.projectionMatrix);
+    scheduled.shift()(32);
+    expect(scene.getViewState().frame).toBe(first.frame + 1);
+  });
+});

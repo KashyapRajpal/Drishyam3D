@@ -162,6 +162,18 @@ export async function loadAssetFromDirectory({ engine, dirHandle, flipY = true }
 const DEFAULT_BOUNDS_RADIUS = 1;
 
 /**
+ * A drawable's bounds as `{ center, radius }`, with the defaults frameCamera
+ * uses when they are missing (origin, DEFAULT_BOUNDS_RADIUS). `center` is a
+ * fresh copy: keeping the drawable's array by reference would let a caller
+ * (camera panning, a gizmo) mutate the bounds it was derived from.
+ */
+export function boundsFrame(bounds) {
+    const radius = bounds?.radius > 0 ? bounds.radius : DEFAULT_BOUNDS_RADIUS;
+    const c = bounds?.center;
+    return { center: c ? [c[0], c[1], c[2]] : [0, 0, 0], radius };
+}
+
+/**
  * Points the camera at a drawable and derives its whole distance range from the
  * asset's own scale.
  *
@@ -172,13 +184,9 @@ const DEFAULT_BOUNDS_RADIUS = 1;
  */
 export function frameCamera(camera, drawable, { zoomScale = 2.5 } = {}) {
     if (!camera) return;
-    const bounds = drawable?.bounds;
-    const radius = bounds?.radius > 0 ? bounds.radius : DEFAULT_BOUNDS_RADIUS;
-    const center = bounds?.center;
+    const { center, radius } = boundsFrame(drawable?.bounds);
 
-    // Copy: keeping the drawable's array by reference would let camera panning
-    // mutate the bounds it was derived from.
-    camera.target = center ? [center[0], center[1], center[2]] : [0, 0, 0];
+    camera.target = center;
     camera.zoom = radius * zoomScale; // whole asset comfortably in frame
     camera.minZoom = radius * 0.1;   // close enough to inspect detail
     camera.maxZoom = radius * 10;    // far enough for context, not lost in space

@@ -1,4 +1,4 @@
-import { getSceneFeatures, sceneKindFromAsset, splatOptionDisabledReason, SPLAT_DEBUG_LABELS } from '../ui/src/scene-features.js'
+import { getSceneFeatures, lightGizmoVisible, sceneKindFromAsset, splatOptionDisabledReason, SPLAT_DEBUG_LABELS } from '../ui/src/scene-features.js'
 
 describe('getSceneFeatures', () => {
   test.each(['primitive', 'cornell', 'sample'])('%s scene offers examples, shapes and every render mode', (sceneKind) => {
@@ -149,5 +149,23 @@ describe('relight gating', () => {
 
   test('normals view is labelled', () => {
     expect(SPLAT_DEBUG_LABELS.normals).toBe('Normals (Relight)')
+  })
+})
+
+describe('light gizmo gating', () => {
+  const splat = getSceneFeatures({ sceneKind: 'splat', backend: 'webgpu' })
+  test('shown only while relight is offered and enabled, outside the visual tests', () => {
+    expect(lightGizmoVisible({ features: splat, relightEnabled: true })).toBe(true)
+    expect(lightGizmoVisible({ features: splat, relightEnabled: false })).toBe(false)
+    expect(lightGizmoVisible({ features: splat, relightEnabled: true, isVisualTest: true })).toBe(false)
+  })
+  test('hidden for non-splat scenes, WebGL and ray modes even when enabled', () => {
+    for (const features of [
+      getSceneFeatures({ sceneKind: 'primitive', backend: 'webgpu' }),
+      getSceneFeatures({ sceneKind: 'splat', backend: 'webgl' }),
+      getSceneFeatures({ sceneKind: 'splat', backend: 'webgpu', renderMode: 'raytrace-gpu' }),
+    ]) {
+      expect(lightGizmoVisible({ features, relightEnabled: true })).toBe(false)
+    }
   })
 })

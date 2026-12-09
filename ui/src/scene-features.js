@@ -43,6 +43,15 @@ function relightFor(sceneKind, backend, renderMode) {
   return sceneKind === 'splat' && backend === 'webgpu' && renderMode === 'raster'
 }
 
+/**
+ * Whether the viewport light gizmo is drawn: wherever relighting is offered
+ * (features.relight) and switched on. Never in the visual-test path, whose
+ * goldens capture the bare canvas.
+ */
+export function lightGizmoVisible({ features, relightEnabled, isVisualTest = false }) {
+  return !!features?.relight && !!relightEnabled && !isVisualTest
+}
+
 function gpuPreferencesFor(backend) {
   return backend === 'webgpu' ? POWER_PREFERENCES : []
 }
