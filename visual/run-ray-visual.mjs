@@ -84,9 +84,14 @@ function comparePng(name, currentBytes) {
 }
 
 async function setCanvasSize(page, selector, size) {
+    // Inline !important beats the app stylesheet's `.viewport-canvas { width/height: 100% !important }`.
     await page.$eval(selector, (canvas, nextSize) => {
-        canvas.style.width = `${nextSize}px`;
-        canvas.style.height = `${nextSize}px`;
+        for (const property of ['width', 'height']) {
+            canvas.style.setProperty(property, `${nextSize}px`, 'important');
+        }
+        for (const property of ['right', 'bottom']) {
+            canvas.style.setProperty(property, 'auto', 'important');
+        }
         window.dispatchEvent(new Event('resize'));
     }, size);
     await page.waitForTimeout(100);
@@ -107,7 +112,17 @@ async function waitForSpp(page, mode, targetSpp) {
 async function capture(page, name, selector) {
     const canvas = await page.$(selector);
     if (!canvas) throw new Error(`Missing capture canvas: ${selector}`);
-    return comparePng(name, await canvas.screenshot());
+    // Element screenshots composite overlapping UI (e.g. the floating control bar), so hide
+    // everything except the canvas for the duration of the capture. transition: none is needed
+    // because overlays such as the control bar animate visibility, which would otherwise lag.
+    const isolation = await page.addStyleTag({
+        content: `body :not(${selector}) { visibility: hidden !important; transition: none !important; } ${selector} { visibility: visible !important; }`,
+    });
+    try {
+        return comparePng(name, await canvas.screenshot());
+    } finally {
+        await isolation.evaluate((style) => style.remove());
+    }
 }
 
 let browser;
