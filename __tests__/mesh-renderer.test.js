@@ -21,8 +21,8 @@ jest.mock('../scripts/engine/webgpu-helpers.js', () => ({
   createBindGroup: (...args) => mockCreateBindGroup(...args),
 }));
 
-import { getMeshPrimitives, MeshRenderer, multiplyMatricesInto } from '../scripts/engine/renderers/mesh-renderer.js';
-import { createIdentityMatrix, multiplyMatrices } from '../scripts/engine/matrix.js';
+import { getMeshPrimitives, MeshRenderer } from '../scripts/engine/renderers/mesh-renderer.js';
+import { createIdentityMatrix } from '../scripts/engine/matrix.js';
 
 function resource(name) {
   return { name, destroy: jest.fn() };
@@ -68,38 +68,6 @@ function harness() {
   renderer.setPipeline({ getBindGroupLayout: jest.fn() });
   return { renderer, device, frame, pass };
 }
-
-/** Deterministic pseudo-random matrix with values in [-10, 10). */
-function seededMatrix(seed, asFloat64) {
-  let state = seed;
-  const values = Array.from({ length: 16 }, () => {
-    state = (state * 1103515245 + 12345) % 2147483648;
-    return (state / 2147483648) * 20 - 10;
-  });
-  return asFloat64 ? values : new Float32Array(values);
-}
-
-describe('multiplyMatricesInto', () => {
-  test('writes the same bits as multiplyMatrices for float32 and float64 inputs', () => {
-    for (let seed = 1; seed <= 20; seed++) {
-      const a = seededMatrix(seed, seed % 2 === 0);
-      const b = seededMatrix(seed + 100, seed % 3 === 0);
-      const out = new Float32Array(16);
-      expect(multiplyMatricesInto(out, a, b)).toBe(out);
-      expect(out).toEqual(multiplyMatrices(a, b));
-    }
-  });
-
-  test('writes into a view of a larger buffer without touching its neighbours', () => {
-    const big = new Float32Array(32).fill(-7);
-    const view = big.subarray(16, 32);
-    const a = seededMatrix(3, false);
-    const b = seededMatrix(4, false);
-    multiplyMatricesInto(view, a, b);
-    expect(view).toEqual(multiplyMatrices(a, b));
-    expect([...big.subarray(0, 16)].every((value) => value === -7)).toBe(true);
-  });
-});
 
 describe('MeshRenderer primitive draw contract', () => {
   beforeEach(() => {

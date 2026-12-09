@@ -1,13 +1,14 @@
 import { Renderer } from './renderer.js';
 import { DEFAULT_LIGHT as SHARED_DEFAULT_LIGHT, LIGHT_TYPE } from '../light-model.js';
+import { getMeshPrimitives } from './mesh-renderer.js';
+import { createUniformMirror, flushUniformMirror, sameWords } from './uniform-mirror.js';
 import {
-    createUniformMirror,
-    flushUniformMirror,
-    getMeshPrimitives,
+    createIdentityMatrix,
+    invertMatrix,
+    matrixEquals,
+    multiplyMatrices,
     multiplyMatricesInto,
-    sameWords,
-} from './mesh-renderer.js';
-import { createIdentityMatrix, invertMatrix, multiplyMatrices } from '../matrix.js';
+} from '../matrix.js';
 import { computeSceneBounds } from '../raytracing/core/ray-scene.js';
 import {
     buildAccelerationStructures,
@@ -62,14 +63,6 @@ function validateVector(value, label) {
     if (!value || value.length !== 3 || !value.every(Number.isFinite)) {
         throw new Error(`${label} must contain three finite values.`);
     }
-}
-
-/** Element-wise equality of two matrices; NaN matches NaN, as the old string key did. */
-function matrixEquals(a, b) {
-    for (let i = 0; i < 16; i += 1) {
-        if (a[i] !== b[i] && !(Number.isNaN(a[i]) && Number.isNaN(b[i]))) return false;
-    }
-    return true;
 }
 
 function createEffectiveScene(scene, userModel) {
