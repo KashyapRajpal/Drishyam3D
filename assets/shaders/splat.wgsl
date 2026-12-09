@@ -1,10 +1,12 @@
 // 3D Gaussian Splatting render shader (WebGPU backend).
 // vs_main/fs_main: full EWA splatting (instanced quads, premultiplied alpha).
 // vs_debug_points/fs_debug_points: debug draw of splat centers as points.
-// Requires splat-sh.wgsl appended (evalSh).
+// Requires splat-sh.wgsl (evalSh) AND splat-relight.wgsl (relightSplat) appended.
 //
 // Splat layout matches packSplats() in splat-helpers.js (16 floats / 64 bytes):
-//   posPad: xyz + pad | colorOpacity: rgb + a | covA: σxx,σxy,σxz | covB: σyy,σyz,σzz
+//   posPad: xyz + normal.x | colorOpacity: rgb + a
+//   covA: σxx,σxy,σxz + normal.y | covB: σyy,σyz,σzz + normal.z
+// The .w lanes hold the splat normal, read only by relightSplat().
 
 struct RenderParams {
     proj     : mat4x4<f32>,
@@ -17,13 +19,14 @@ struct RenderParams {
     _pad0    : u32,
     camPos   : vec3<f32>, // world-space eye, for view-dependent SH
     shDegree : u32,       // degrees to evaluate; 0 = DC only
+    relight  : SplatRelight, // splat-relight.wgsl; 16-byte aligned, offset 160
 }
 
 struct Splat {
-    posPad       : vec4<f32>,
+    posPad       : vec4<f32>, // xyz + normal.x
     colorOpacity : vec4<f32>,
-    covA         : vec4<f32>, // σxx, σxy, σxz
-    covB         : vec4<f32>, // σyy, σyz, σzz
+    covA         : vec4<f32>, // σxx, σxy, σxz + normal.y
+    covB         : vec4<f32>, // σyy, σyz, σzz + normal.z
 }
 
 @group(0) @binding(0) var<uniform> params : RenderParams;
@@ -114,7 +117,10 @@ fn vs_main(@builtin(vertex_index) vid : u32, @builtin(instance_index) iid : u32)
     // View-dependent colour: DC term (already baked to 0.5 + SH_C0*f_dc on load)
     // plus the non-DC SH contribution, clamped to non-negative as per 3DGS.
     let viewDir = normalize(center - params.camPos);
-    let rgb = max(s.colorOpacity.rgb + evalSh(si, params.shStride, params.shDegree, viewDir), vec3<f32>(0.0));
+    let rgb = relightSplat(
+        max(s.colorOpacity.rgb + evalSh(si, params.shStride, params.shDegree, viewDir), vec3<f32>(0.0)),
+        s, params.camPos, params.relight,
+    );
 
     out.position = vec4<f32>(centerNDC + offset, 0.0, 1.0);
     out.color = vec4<f32>(rgb, s.colorOpacity.a);

@@ -3,7 +3,8 @@
  * @copyright 2026 Kashyap Rajpal
  * @license MIT
  *
- * Requires splat-sh.wgsl appended (evalSh) — see withSplatSh() in splat-helpers.js.
+ * Requires splat-sh.wgsl (evalSh) and splat-relight.wgsl (relightSplat) appended —
+ * see withSplatSh() in splat-helpers.js. The splat pads hold the normal.
  *
  * Per frame (Kerbl et al. 2023), each entry point one dispatch:
  *
@@ -26,6 +27,8 @@
  *
  * Debug mode 1 (tile density) replaces the image with a heatmap of each tile's
  * list length and records those counts in `tileCounts` for the stats overlay.
+ * Debug mode 2 (normals) is handled in cs_preprocess via relight.view and
+ * composites like a normal image.
  *
  * The footprint deliberately reproduces splat.wgsl's quad maths (same low-pass,
  * eigen-axis clamp, [-2,2] corner range and -dot(local,local) falloff) so the
@@ -43,16 +46,17 @@ struct TileParams {
     count     : u32,
     tilesX    : u32,
     tilesY    : u32,
-    debugMode : u32, // 0 = image, 1 = tile density heatmap
+    debugMode : u32, // 0 = image, 1 = tile density heatmap, 2 = normals (image path)
     depthBits : u32, // low key bits holding depth; tile id takes the rest
     capacity  : u32, // key-list entries per ping-pong half (multiple of LIST_BLOCK)
+    relight   : SplatRelight, // splat-relight.wgsl; 16-byte aligned, offset 192
 }
 
 struct Splat {
-    posPad       : vec4<f32>,
+    posPad       : vec4<f32>, // xyz + normal.x
     colorOpacity : vec4<f32>,
-    covA         : vec4<f32>, // σxx, σxy, σxz
-    covB         : vec4<f32>, // σyy, σyz, σzz
+    covA         : vec4<f32>, // σxx, σxy, σxz + normal.y
+    covB         : vec4<f32>, // σyy, σyz, σzz + normal.z
 }
 
 // Screen-space splat, 48 bytes. `cutoff2 <= 0` marks a culled splat.
@@ -292,7 +296,10 @@ fn project(si : u32) -> Projected {
     }
 
     let viewDir = normalize(center - params.camPos);
-    let rgb = max(s.colorOpacity.rgb + evalSh(si, params.shStride, params.shDegree, viewDir), vec3<f32>(0.0));
+    let rgb = relightSplat(
+        max(s.colorOpacity.rgb + evalSh(si, params.shStride, params.shDegree, viewDir), vec3<f32>(0.0)),
+        s, params.camPos, params.relight,
+    );
     p.color = vec4<f32>(rgb, opacity);
     return p;
 }

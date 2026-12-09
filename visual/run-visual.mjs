@@ -107,6 +107,9 @@ for (const c of cases) {
         e.setSplatRenderMode(c.render ?? 'instanced');
         // Always set (an empty stack when the case has none) so effects never leak between cases.
         e.setPostEffects(c.effects ?? []);
+        // Likewise always set, so a relight or debug view never leaks into the next case.
+        e.setSplatDebugMode(c.debug ?? 'off');
+        e.setSplatRelight(c.relight ?? { enabled: false });
     }, c);
     await page.waitForTimeout(config.frameMs);
     // A fixed wait is not enough once a frame can take longer than it (the

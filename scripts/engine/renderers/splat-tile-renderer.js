@@ -30,6 +30,9 @@
 import { Renderer } from './renderer.js';
 import { createUniformBuffer } from '../webgpu-helpers.js';
 import { shCoeffCount } from '../splat-helpers.js';
+import {
+    DEFAULT_SPLAT_RELIGHT, mergeSplatRelight, relightUniform, writeRelightParams,
+} from '../splat-relight.js';
 import { TileKeySort, RADIX_PARAMS_STRIDE } from '../ordering/tile-key-sort.js';
 import { RADIX_PASSES } from '../ordering/radix-reference.js';
 import { summarizeTileCounts } from '../tile-density.js';
@@ -45,15 +48,18 @@ export { TILE_SIZE };
 const WORKGROUP = 256;                   // every 1D entry point in splat-tile-render.wgsl
 const PROJECTED_STRIDE = 48;             // bytes per Projected record
 // proj(64) + view(64) + viewport(8) + shStride + shDegree + camPos(12) + count
-// + tilesX + tilesY + debugMode + depthBits + capacity, padded to 16-byte alignment.
-const PARAMS_SIZE = 192;
+// + tilesX + tilesY + debugMode + depthBits + capacity, padded to 16-byte alignment
+// (byte 192), then SplatRelight(48) — TileParams in splat-tile-render.wgsl.
+export const PARAMS_SIZE = 240;
+/** Float offset of `relight` in TileParams (byte 192). */
+export const RELIGHT_PARAMS_OFFSET = 48;
 const COUNTERS_SIZE = 16;                // [total, needed, overflowed, pad]
 const DISPATCH_ARGS_SIZE = 6 * 4;        // [radix blocks x,y,z][tile-range groups x,y,z]
 const TILE_RANGE_ARGS_OFFSET = 3 * 4;
 const MAX_WORKGROUPS_1D = 65535;
 
 /** Debug modes this renderer implements, and their shader codes. */
-export const TILE_DEBUG_MODES = Object.freeze({ off: 0, 'tile-density': 1 });
+export const TILE_DEBUG_MODES = Object.freeze({ off: 0, 'tile-density': 1, normals: 2 });
 // Readbacks (density counts, list length) are refreshed at most this often.
 const READBACK_INTERVAL_MS = 250;
 
@@ -118,6 +124,7 @@ export class SplatTileRenderer extends Renderer {
         this.paramsU32 = new Uint32Array(this.paramsData.buffer);
         this.maxShDegree = 3;
         this.debugMode = 'off';
+        this.relight = DEFAULT_SPLAT_RELIGHT;
 
         this.keySort = new TileKeySort(device);
         this.maxBindingBytes = Math.min(
@@ -193,7 +200,12 @@ export class SplatTileRenderer extends Renderer {
         this.maxShDegree = Math.max(0, Math.min(3, degree | 0));
     }
 
-    /** 'off' | 'tile-density'. Unknown modes (e.g. instanced 'points') fall back to off. */
+    /** Relight state (see splat-relight.js); sanitised so bad input cannot reach the GPU. */
+    setRelight(state) {
+        this.relight = mergeSplatRelight(DEFAULT_SPLAT_RELIGHT, state ?? {});
+    }
+
+    /** 'off' | 'tile-density' | 'normals'. Unknown modes (e.g. instanced 'points') fall back to off. */
     setDebugMode(mode) {
         this.debugMode = Object.hasOwn(TILE_DEBUG_MODES, mode) ? mode : 'off';
         if (this.debugMode !== 'tile-density') this.densityStats = null;
@@ -355,6 +367,10 @@ export class SplatTileRenderer extends Renderer {
         this.paramsU32[42] = TILE_DEBUG_MODES[this.debugMode];
         this.paramsU32[43] = 32 - tileBitsFor(tilesX * tilesY); // depthBits
         this.paramsU32[44] = this.capacity;
+        writeRelightParams(
+            this.paramsData, this.paramsU32, RELIGHT_PARAMS_OFFSET,
+            relightUniform(this.relight, { showNormals: this.debugMode === 'normals' }),
+        );
         device.queue.writeBuffer(this.paramsBuffer, 0, this.paramsData);
     }
 

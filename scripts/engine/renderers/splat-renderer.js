@@ -22,10 +22,16 @@ import { BitonicSortBackend } from '../ordering/bitonic-backend.js';
 import { RadixSortBackend } from '../ordering/radix-backend.js';
 import { NoneReduction } from '../ordering/none-reduction.js';
 import { CulledReduction } from '../ordering/culled-reduction.js';
+import {
+    DEFAULT_SPLAT_RELIGHT, mergeSplatRelight, relightUniform, writeRelightParams,
+} from '../splat-relight.js';
 
-// proj(64) + view(64) + viewport(8) + shStride(4) + pad(4) + camPos(12) + shDegree(4).
-// camPos lands at byte 144, 16-byte aligned as WGSL requires for vec3.
-const RENDER_PARAMS_SIZE = 160;
+// proj(64) + view(64) + viewport(8) + shStride(4) + pad(4) + camPos(12) + shDegree(4)
+// + SplatRelight(48). camPos lands at byte 144, 16-byte aligned as WGSL requires
+// for vec3; the relight struct follows at byte 160 (RenderParams in splat.wgsl).
+export const RENDER_PARAMS_SIZE = 208;
+/** Float offset of `relight` in RenderParams (byte 160). */
+export const RELIGHT_PARAMS_OFFSET = 40;
 
 export class SplatRenderer extends Renderer {
     get kind() { return 'splat'; }
@@ -40,7 +46,8 @@ export class SplatRenderer extends Renderer {
         // Aliased u32 view so shStride/shDegree can share the render-params scratch.
         this.renderParamsU32 = new Uint32Array(this.renderParamsData.buffer);
 
-        this.debugMode = 'off'; // 'off' | 'points'
+        this.debugMode = 'off'; // 'off' | 'points' | 'normals'
+        this.relight = DEFAULT_SPLAT_RELIGHT;
         // Upper bound on SH degree, for A/B-ing view-dependent colour in the UI.
         this.maxShDegree = 3;
 
@@ -78,8 +85,14 @@ export class SplatRenderer extends Renderer {
         if (cullWgsl) this.culledReduction.setShaders(cullWgsl);
     }
 
+    /** 'off' | 'points' | 'normals'; anything else is 'off'. */
     setDebugMode(mode) {
-        this.debugMode = mode === 'points' ? 'points' : 'off';
+        this.debugMode = mode === 'points' || mode === 'normals' ? mode : 'off';
+    }
+
+    /** Relight state (see splat-relight.js); sanitised so bad input cannot reach the GPU. */
+    setRelight(state) {
+        this.relight = mergeSplatRelight(DEFAULT_SPLAT_RELIGHT, state ?? {});
     }
 
     /** Select the reduction axis: 'none' (passthrough) or 'culled' (frustum cull). */
@@ -167,6 +180,10 @@ export class SplatRenderer extends Renderer {
         this.renderParamsData[37] = eye[1];
         this.renderParamsData[38] = eye[2];
         this.renderParamsU32[39] = Math.min(drawable.shDegree ?? 0, this.maxShDegree);
+        writeRelightParams(
+            this.renderParamsData, this.renderParamsU32, RELIGHT_PARAMS_OFFSET,
+            relightUniform(this.relight, { showNormals: this.debugMode === 'normals' }),
+        );
         device.queue.writeBuffer(this.renderParamsBuffer, 0, this.renderParamsData);
 
         const colorAttachment = {

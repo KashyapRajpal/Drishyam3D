@@ -26,6 +26,7 @@ import {
     withSplatSh,
 } from './splat-helpers.js';
 import { createWebGPUScene } from './webgpu-scene.js';
+import { DEFAULT_SPLAT_RELIGHT, mergeSplatRelight } from './splat-relight.js';
 import { buildAccelerationStructures, updateAccelerationStructures } from './raytracing/acceleration/acceleration-structure.js';
 import { createCornellBoxScene } from './raytracing/core/cornell-box.js';
 import { prepareRayScene } from './raytracing/core/ray-scene.js';
@@ -297,6 +298,14 @@ export async function initWebGPUEngine({ canvas, shaderSources, scriptSource, on
         scene.setSplatDebugMode(mode);
     }
 
+    /**
+     * Approximate relighting of splats: `{ enabled, light: {type, direction|position,
+     * color, intensity}, ambient, amount }`, merged over the defaults.
+     */
+    function setSplatRelight(state) {
+        scene.setSplatRelight(mergeSplatRelight(DEFAULT_SPLAT_RELIGHT, state ?? {}));
+    }
+
     /** Clamp the SH degree used for splat shading (0 = flat DC colour). */
     function setSplatShDegree(degree) {
         scene.setSplatShDegree(degree);
@@ -402,7 +411,7 @@ export async function initWebGPUEngine({ canvas, shaderSources, scriptSource, on
     setShaders(shaderSources.wgsl);
     if (shaderSources.splatWgsl && shaderSources.splatSortWgsl) {
         scene.setSplatShaders(
-            withSplatSh(shaderSources.splatWgsl, shaderSources.splatShWgsl),
+            withSplatSh(shaderSources.splatWgsl, shaderSources.splatShWgsl, shaderSources.splatRelightWgsl),
             shaderSources.splatSortWgsl,
             shaderSources.splatCullWgsl,
             shaderSources.splatRadixWgsl,
@@ -421,7 +430,7 @@ export async function initWebGPUEngine({ canvas, shaderSources, scriptSource, on
     if (blitWgsl && shaderSources.tileRenderWgsl) {
         scene.setTileShaders(
             blitWgsl,
-            withSplatSh(shaderSources.tileRenderWgsl, shaderSources.splatShWgsl),
+            withSplatSh(shaderSources.tileRenderWgsl, shaderSources.splatShWgsl, shaderSources.splatRelightWgsl),
             shaderSources.splatRadixWgsl,
         );
     }
@@ -460,7 +469,7 @@ export async function initWebGPUEngine({ canvas, shaderSources, scriptSource, on
         device, scene, camera,
         adapterInfo, adapterLabel, powerPreference: preference,
         setShaders, setScriptSource,
-        loadSplats, setSplatFlipY, loadMesh, setSplatDebugMode, setSplatShDegree, setSplatRenderMode, setSplatReduction, setSplatSort,
+        loadSplats, setSplatFlipY, loadMesh, setSplatDebugMode, setSplatShDegree, setSplatRelight, setSplatRenderMode, setSplatReduction, setSplatSort,
         loadRayScene, loadCornellBox, setRenderMode, setRayTracingSettings, setLight,
         /** Sets the post-processing stack: [{ id, enabled, params: { name: value } }] in run order. */
         setPostEffects: (stack) => scene.setPostEffects(stack),

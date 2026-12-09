@@ -16,6 +16,7 @@ function mockRenderer(kind) {
     setSort: jest.fn(),
     setDebugMode: jest.fn(),
     setMaxShDegree: jest.fn(),
+    setRelight: jest.fn(),
     setSettings: jest.fn(),
     resetAccumulation: jest.fn(),
     updateTlasAndInstances: jest.fn(),
@@ -251,6 +252,14 @@ describe('WebGPU scene splat drawable release', () => {
     scene.setSplatShDegree(1);
     expect(splat.setMaxShDegree).toHaveBeenCalledWith(1);
     expect(tile.setMaxShDegree).toHaveBeenCalledWith(1);
+  });
+
+  test('relight state reaches both splat renderers', () => {
+    const { scene, splat, tile } = setup();
+    const state = { enabled: true, ambient: 0.3 };
+    scene.setSplatRelight(state);
+    expect(splat.setRelight).toHaveBeenCalledWith(state);
+    expect(tile.setRelight).toHaveBeenCalledWith(state);
   });
 
   test('debug mode reaches both splat renderers', () => {

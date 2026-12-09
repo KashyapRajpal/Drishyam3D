@@ -68,13 +68,15 @@ coordinate convention.
 
 | floats | field | notes |
 |--------|-------|-------|
-| `[0..2]` | position xyz | `[3]` pad |
+| `[0..2]` | position xyz | `[3]` normal x |
 | `[4..6]` | color rgb | `[7]` opacity |
-| `[8..10]` | covariance σxx, σxy, σxz | `[11]` pad |
-| `[12..14]` | covariance σyy, σyz, σzz | `[15]` pad |
+| `[8..10]` | covariance σxx, σxy, σxz | `[11]` normal y |
+| `[12..14]` | covariance σyy, σyz, σzz | `[15]` normal z |
 
 The 64-byte stride is intentional: the **sort only reads position**, so keeping the struct small
 keeps the sort cache-friendly.
+
+The three former pad floats hold the per-splat normal used for relighting (next section).
 
 ### SH coefficient buffer (separate)
 
@@ -135,6 +137,38 @@ count), while the number of terms evaluated uses **`shDegree`** (the display cou
 > and checking that each degree converges monotonically toward full-quality degree 3.
 
 ---
+
+## Approximate relighting
+
+Any capture can be relit approximately, with no special file format. A trained gaussian is
+usually a flat disc on the surface it reconstructs, so its **shortest scale axis** approximates
+the surface normal. `packSplats` derives it once at load (in the splat worker, after the Y flip
+and normalisation, so it respects orientation; flipping re-packs) and stores it in the three pad
+floats of the packed struct: no extra buffer, no bind-group change.
+
+Shading is per splat, in both renderers, on the SH-evaluated colour:
+
+```
+lit = saturate(albedo × (ambient + radiance × max(0, n·l) × attenuation))
+out = mix(albedo, lit, amount)
+```
+
+with one directional or point light (point falloff `1/max(d², 1)`, as in the hybrid shadow
+light). The normal is flipped to face the camera, since a disc has no front.
+
+Limits: the "albedo" still contains the capture's **baked lighting**, so relighting adds to it
+rather than replacing it, and there are no shadows. Normals from the flattest axis are noisy on
+fuzzy or isotropic splats.
+
+The **Normals** debug view shows `n·0.5 + 0.5` as colour (instanced `debug 'normals'`; tile debug
+code 2, which composites like a normal image). When relight is off (`amount <= 0`, not in the
+normals view) `relightSplat` returns the colour bit-exactly unchanged, so the default image is
+identical to before.
+
+Code: [splat-relight.js](../scripts/engine/splat-relight.js) (JS reference, `shadeSplat`) and
+[splat-relight.wgsl](../assets/shaders/splat-relight.wgsl), appended to both splat shaders by
+`withSplatSh()`. The relight uniform is the last field of `RenderParams` (offset 160) and
+`TileParams` (offset 192).
 
 ## Sorting
 

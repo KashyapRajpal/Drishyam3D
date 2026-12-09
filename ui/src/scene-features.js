@@ -39,6 +39,10 @@ function postEffectsFor(backend, renderMode, effects) {
   return backend === 'webgpu' && renderMode === 'raster' ? effects : []
 }
 
+function relightFor(sceneKind, backend, renderMode) {
+  return sceneKind === 'splat' && backend === 'webgpu' && renderMode === 'raster'
+}
+
 function gpuPreferencesFor(backend) {
   return backend === 'webgpu' ? POWER_PREFERENCES : []
 }
@@ -53,14 +57,15 @@ const TILE_SPLAT_OPTIONS = Object.freeze({ sort: false, reduction: false })
  * so a mode never silently falls back to the normal image.
  */
 export const SPLAT_DEBUG_MODES = Object.freeze({
-  instanced: Object.freeze(['off', 'points']),
-  tile: Object.freeze(['off', 'tile-density']),
+  instanced: Object.freeze(['off', 'points', 'normals']),
+  tile: Object.freeze(['off', 'tile-density', 'normals']),
 })
 
 export const SPLAT_DEBUG_LABELS = Object.freeze({
   off: 'Off (Full Splats)',
   points: 'Points (Centers)',
   'tile-density': 'Tile Density (Heatmap)',
+  normals: 'Normals (Relight)',
 })
 
 /** Why a splat option is disabled, for tooltips. Null when it is enabled. */
@@ -88,10 +93,13 @@ export function splatOptionDisabledReason(features, option) {
  *   backends: string[],
  *   gpuPreferences: string[],
  *   postEffects: string[],
+ *   relight: boolean,
  * }}
  *   gpuPreferences: WebGPU adapter choices ('high-performance' / 'low-power').
  *   Empty on WebGL, which has no adapter choice. Gated on the passed backend, so
  *   it holds for every scene kind, including splats.
+ *   relight: approximate splat relighting; WebGPU raster splats only (the
+ *   engine has no relight path on WebGL or in the ray-traced modes).
  */
 export function getSceneFeatures({ sceneKind, backend, hasRayScene = false, hasHybridScene = false, splatRenderMode = 'instanced', renderMode = 'raster' }) {
   // Built-in and example scenes act as a showcase: every render mode is offered,
@@ -107,6 +115,7 @@ export function getSceneFeatures({ sceneKind, backend, hasRayScene = false, hasH
       backends: ['webgpu', 'webgl'],
       gpuPreferences: gpuPreferencesFor(backend),
       postEffects: postEffectsFor(backend, renderMode, MESH_POST_EFFECTS),
+      relight: relightFor(sceneKind, backend, renderMode),
     }
   }
 
@@ -121,6 +130,7 @@ export function getSceneFeatures({ sceneKind, backend, hasRayScene = false, hasH
       backends: ['webgpu'],
       gpuPreferences: gpuPreferencesFor(backend),
       postEffects: postEffectsFor(backend, renderMode, SPLAT_POST_EFFECTS),
+      relight: relightFor(sceneKind, backend, renderMode),
     }
   }
 
@@ -141,5 +151,6 @@ export function getSceneFeatures({ sceneKind, backend, hasRayScene = false, hasH
     backends: sceneKind === 'mesh' ? ['webgpu'] : ['webgpu', 'webgl'],
     gpuPreferences: gpuPreferencesFor(backend),
     postEffects: postEffectsFor(backend, renderMode, MESH_POST_EFFECTS),
+    relight: relightFor(sceneKind, backend, renderMode),
   }
 }

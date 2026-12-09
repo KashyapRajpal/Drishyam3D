@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react'
 import { splatOptionDisabledReason, SPLAT_DEBUG_LABELS } from '../scene-features.js'
 import { GPU_PREFERENCE_LABELS } from '../lib/gpuPreference.js'
 import { SABERCAT_URL } from '../lib/externalLinks.js'
+import { RelightControls } from './RelightControls.jsx'
 
 export function TopMenuBar({
   backend,
@@ -16,6 +17,8 @@ export function TopMenuBar({
   sceneFeatures,
   onSelectShape,
   splatLoaded,
+  relight,
+  onChangeRelight,
   splatDebug,
   setSplatDebug,
   splatSort,
@@ -313,6 +316,14 @@ export function TopMenuBar({
                       {SPLAT_DEBUG_LABELS[mode]}
                     </a>
                   ))}
+                </>
+              )}
+
+              {sceneFeatures.relight && (
+                <>
+                  <div className="menu-separator" />
+                  <div className="menu-section-header">Relight (Approximate)</div>
+                  <RelightControls relight={relight} onChange={onChangeRelight} />
                 </>
               )}
 

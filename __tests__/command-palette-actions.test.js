@@ -48,4 +48,23 @@ describe('command palette gating', () => {
   test('mesh scene is WebGPU-only', () => {
     expect(ids({ sceneKind: 'mesh', backend: 'webgpu' })).not.toContain('backend-gl')
   })
+
+  describe('relight actions', () => {
+    const relightIds = ['relight-toggle', 'relight-directional', 'relight-point', 'relight-reset']
+
+    test('shown for WebGPU raster splats', () => {
+      expect(ids({ sceneKind: 'splat', backend: 'webgpu' })).toEqual(expect.arrayContaining(relightIds))
+    })
+
+    test.each([
+      ['cube', { sceneKind: 'primitive', backend: 'webgpu' }],
+      ['mesh', { sceneKind: 'mesh', backend: 'webgpu' }],
+      ['gltf', { sceneKind: 'gltf', backend: 'webgpu' }],
+      ['webgl', { sceneKind: 'primitive', backend: 'webgl' }],
+      ['ray mode', { sceneKind: 'primitive', backend: 'webgpu', renderMode: 'raytrace-gpu' }],
+    ])('hidden for %s', (_name, state) => {
+      const v = ids(state)
+      for (const id of relightIds) expect(v).not.toContain(id)
+    })
+  })
 })

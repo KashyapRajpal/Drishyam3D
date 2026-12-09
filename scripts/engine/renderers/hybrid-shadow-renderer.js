@@ -1,4 +1,5 @@
 import { Renderer } from './renderer.js';
+import { LIGHT_TYPE } from '../light-model.js';
 import { getMeshPrimitives } from './mesh-renderer.js';
 import { createIdentityMatrix, invertMatrix, multiplyMatrices } from '../matrix.js';
 import { computeSceneBounds } from '../raytracing/core/ray-scene.js';
@@ -35,7 +36,6 @@ const SHADOW_WORKGROUP_SIZE = 8;
 const SCENE_BUFFER_NAMES = Object.freeze([
     'vertices', 'triangles', 'bvhNodes', 'bvhLeafReferences', 'instances', 'materials',
 ]);
-const LIGHT_TYPE = Object.freeze({ directional: 0, point: 1 });
 const DEFAULT_LIGHT = Object.freeze({
     type: 'directional',
     direction: [-0.5, -1, -0.3],

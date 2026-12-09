@@ -1662,3 +1662,27 @@ html, body, #root {
 .effect-card.enabled .effect-toggle > span:first-child {
   color: #38bdf8;
 }
+
+/* Approximate splat relight panel (Studio menu + View-mode dropdown). */
+.relight-dropdown {
+  width: 320px;
+  max-height: 70vh;
+  overflow-y: auto;
+}
+
+.relight-controls.relight-off .relight-body {
+  opacity: 0.5;
+}
+
+.relight-hint {
+  padding: 4px 14px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: #94a3b8;
+}
+
+.relight-hint a {
+  display: inline;
+  padding: 0;
+  color: #38bdf8;
+}

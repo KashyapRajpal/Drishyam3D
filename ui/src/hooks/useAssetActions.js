@@ -15,7 +15,7 @@ import { pickFilesViaInput } from '../lib/fileAccess.js'
 export function useAssetActions({
   engineRef, geometryFactoryRef, rayCoordinatorRef,
   engineReady, backend, setBackend, enginePowerPreference,
-  scene, splat, raySettings, hybridLight, setRenderMode, setError,
+  scene, splat, resetSplatRelight, raySettings, hybridLight, setRenderMode, setError,
 }) {
   const pickerActiveRef = useRef(false)
   const pendingActionRef = useRef(null)
@@ -33,6 +33,7 @@ export function useAssetActions({
   useEffect(() => {
     scene.resetSceneState(pendingActionRef.current ? null : 'cube')
     splat.resetSplatSettings()
+    resetSplatRelight()
     scene.setRayPaused(false)
   }, [backend, enginePowerPreference])
 

@@ -11,6 +11,11 @@
  * effects = post-processing stack passed to engine.setPostEffects, e.g.
  * [{ id: 'blur', enabled: true, params: { radius: 6, sigma: 3 } }]; cases
  * without it run with the stack empty (the original, direct render path).
+ * debug = splat debug view passed to engine.setSplatDebugMode ('normals' draws
+ * the per-splat normal as colour; the tile renderer honours it too).
+ * relight = state passed to engine.setSplatRelight, e.g. { enabled: true,
+ * light: { type, direction | position, color, intensity }, ambient, amount };
+ * cases without it run with relighting off (the original image).
  *
  * Edit freely — each case is one golden image. Names must be filesystem-safe.
  */
@@ -53,4 +58,14 @@ export const cases = [
     // Same blur over the tile renderer's output; same tolerance as the other tile cases.
     { name: 'fx-blur-tile-front', rotX: 0.0, rotY: 0.0, zoom: 5, sh: 3, reduction: 'none', render: 'tile', goldenOf: 'fx-blur-front',
       effects: [{ id: 'blur', enabled: true, params: { radius: 6, sigma: 3 } }] },
+
+    // --- Relight + normals (approximate splat relighting) ---
+    // The tile renderer shares relightSplat() with the instanced one, so each
+    // tile case is checked against its instanced twin.
+    { name: 'relight-threeq-dir', rotX: 0.4, rotY: 0.8, zoom: 5, sh: 3, reduction: 'none',
+      relight: { enabled: true, light: { type: 'directional', direction: [-0.5, -1, -0.3], color: [1, 0.85, 0.7], intensity: 1.5 }, ambient: 0.25, amount: 1 } },
+    { name: 'tile-relight-threeq-dir', rotX: 0.4, rotY: 0.8, zoom: 5, sh: 3, reduction: 'none', render: 'tile', goldenOf: 'relight-threeq-dir',
+      relight: { enabled: true, light: { type: 'directional', direction: [-0.5, -1, -0.3], color: [1, 0.85, 0.7], intensity: 1.5 }, ambient: 0.25, amount: 1 } },
+    { name: 'normals-threeq', rotX: 0.4, rotY: 0.8, zoom: 5, sh: 3, reduction: 'none', debug: 'normals' },
+    { name: 'tile-normals-threeq', rotX: 0.4, rotY: 0.8, zoom: 5, sh: 3, reduction: 'none', render: 'tile', debug: 'normals', goldenOf: 'normals-threeq' },
 ];

@@ -47,7 +47,7 @@ describe('splat renderer options', () => {
   test('instanced splats enable sort and reduction, and offer only implemented debug views', () => {
     const f = getSceneFeatures({ sceneKind: 'splat', backend: 'webgpu', splatRenderMode: 'instanced' })
     expect(f.splatOptions).toEqual({ sort: true, reduction: true })
-    expect(f.splatDebugModes).toEqual(['off', 'points'])
+    expect(f.splatDebugModes).toEqual(['off', 'points', 'normals'])
     expect(splatOptionDisabledReason(f, 'sort')).toBeNull()
   })
 
@@ -55,7 +55,7 @@ describe('splat renderer options', () => {
     const f = getSceneFeatures({ sceneKind: 'splat', backend: 'webgpu', splatRenderMode: 'tile' })
     expect(f.showSplatControls).toBe(true)
     expect(f.splatOptions).toEqual({ sort: false, reduction: false })
-    expect(f.splatDebugModes).toEqual(['off', 'tile-density'])
+    expect(f.splatDebugModes).toEqual(['off', 'tile-density', 'normals'])
     expect(splatOptionDisabledReason(f, 'reduction')).toMatch(/Tile renderer/)
   })
 
@@ -130,5 +130,24 @@ describe('postEffects gating', () => {
     for (const sceneKind of ['primitive', 'gltf', 'sample']) {
       expect(getSceneFeatures({ sceneKind, backend: 'webgpu', renderMode }).postEffects).toEqual([])
     }
+  })
+})
+
+describe('relight gating', () => {
+  test('only WebGPU raster splats offer relight', () => {
+    expect(getSceneFeatures({ sceneKind: 'splat', backend: 'webgpu' }).relight).toBe(true)
+    expect(getSceneFeatures({ sceneKind: 'splat', backend: 'webgpu', splatRenderMode: 'tile' }).relight).toBe(true)
+    expect(getSceneFeatures({ sceneKind: 'splat', backend: 'webgl' }).relight).toBe(false)
+    expect(getSceneFeatures({ sceneKind: 'splat', backend: 'webgpu', renderMode: 'hybrid-shadows' }).relight).toBe(false)
+  })
+
+  test.each(['primitive', 'cornell', 'sample', 'gltf', 'mesh'])('%s never offers relight', (sceneKind) => {
+    for (const backend of ['webgpu', 'webgl']) {
+      expect(getSceneFeatures({ sceneKind, backend }).relight).toBe(false)
+    }
+  })
+
+  test('normals view is labelled', () => {
+    expect(SPLAT_DEBUG_LABELS.normals).toBe('Normals (Relight)')
   })
 })

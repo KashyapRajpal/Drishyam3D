@@ -358,6 +358,12 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
             forceUpdate();
         },
 
+        setSplatRelight(state) {
+            splatRenderer.setRelight(state);
+            splatTileRenderer.setRelight(state);
+            forceUpdate();
+        },
+
         setRayTracingShader(wgslSource) {
             if (!wgslSource) return false;
             rayTraceRenderer.setShader(wgslSource);

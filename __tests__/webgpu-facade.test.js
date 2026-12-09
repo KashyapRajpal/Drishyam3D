@@ -7,6 +7,7 @@ const mockScene = {
   setHybridShadowShader: jest.fn(() => true),
   setHybridLight: jest.fn(),
   setRenderMode: jest.fn(),
+  setSplatRelight: jest.fn(),
   setPostEffectSources: jest.fn(),
   setPostEffects: jest.fn(),
   getPostEffectCatalog: jest.fn(() => []),
@@ -178,6 +179,23 @@ describe('WebGPU Facade', () => {
     expect(result.getCapabilities()['hybrid-shadows']).toEqual({ available: true, reason: undefined });
     result.setLight({ type: 'directional', direction: [0, -1, 0] });
     expect(mockScene.setHybridLight).toHaveBeenCalledWith({ type: 'directional', direction: [0, -1, 0] });
+  });
+
+  test('setSplatRelight merges over the defaults before reaching the scene', async () => {
+    const result = await initWebGPUEngine({
+      canvas: fakeCanvas,
+      shaderSources: { wgsl: 'mesh shader' },
+      scriptSource: 'function init(){}\nfunction update(){}',
+      onError: jest.fn(),
+    });
+    result.setSplatRelight({ enabled: true, ambient: -5, light: { type: 'point', position: [1, 2, 3] } });
+    const sent = mockScene.setSplatRelight.mock.calls[0][0];
+    expect(sent.enabled).toBe(true);
+    expect(sent.ambient).toBe(0); // negative clamps to 0
+    expect(sent.amount).toBe(1);
+    expect(sent.light).toMatchObject({ type: 'point', position: [1, 2, 3] });
+    result.setSplatRelight();
+    expect(mockScene.setSplatRelight.mock.calls[1][0].enabled).toBe(false);
   });
 
   test('threads powerPreference to initWebGPU and exposes the normalized value', async () => {

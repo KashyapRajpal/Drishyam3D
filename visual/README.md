@@ -51,6 +51,11 @@ sweep (0→3), and None vs Culled reduction. Add rows freely; each `name` is one
   `fx-blur-front` owns a golden; `fx-blur-tile-front` checks the tile renderer
   against it. Splats have no depth, so only blur is exercised here.
 
+- **Relight + normals** — a case may set `relight: {...}` (passed to
+  `engine.setSplatRelight`) and/or `debug: 'normals'` (`setSplatDebugMode`); both are reset
+  per case. `relight-threeq-dir` and `normals-threeq` own goldens; their `tile-*` twins check
+  the tile renderer against them.
+
 ## How it works
 
 `?test=1` boots the app straight into WebGPU and exposes `window.__DRISHYAM_ENGINE`.

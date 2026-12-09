@@ -8,6 +8,7 @@ import defaultFrag from '@assets/shaders/default.frag?raw'
 import defaultWgsl from '@assets/shaders/default.wgsl?raw'
 import splatWgsl from '@assets/shaders/splat.wgsl?raw'
 import splatShWgsl from '@assets/shaders/splat-sh.wgsl?raw'
+import splatRelightWgsl from '@assets/shaders/splat-relight.wgsl?raw'
 import splatSortWgsl from '@assets/shaders/splat-sort.wgsl?raw'
 import fullscreenTriangleWgsl from '@assets/shaders/fullscreen-triangle.wgsl?raw'
 import blitWgsl from '@assets/shaders/blit.wgsl?raw'
@@ -66,6 +67,7 @@ export function buildBootSources(backend, fileContents) {
         wgsl: fileContents[defaultWgslPath] ?? defaultWgsl,
         splatWgsl,
         splatShWgsl,
+        splatRelightWgsl,
         splatSortWgsl,
         fullscreenTriangleWgsl,
         blitWgsl,

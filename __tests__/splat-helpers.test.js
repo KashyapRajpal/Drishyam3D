@@ -11,6 +11,7 @@ import {
   shBytesPerSplat,
   fitShDegree,
   packShCoeffs,
+  withSplatSh,
 } from '../scripts/engine/splat-helpers.js';
 
 // Single-splat parsed input with identity rotation; scale varies per test.
@@ -65,6 +66,28 @@ describe('packSplats', () => {
     // off-diagonals stay zero for identity rotation
     expect(packed[9]).toBeCloseTo(0, 6);
     expect(packed[13]).toBeCloseTo(0, 6);
+  });
+
+  test('pad lanes hold the normal: the shortest scale axis', () => {
+    const packed = packSplats(oneSplat({ scale: [2, 1, 3] }));
+    expect(packed[3]).toBeCloseTo(0, 6);  // identity rotation, flattest axis is y
+    expect(packed[11]).toBeCloseTo(1, 6);
+    expect(packed[15]).toBeCloseTo(0, 6);
+  });
+
+  test('normals do not disturb position, colour or covariance', () => {
+    const packed = packSplats(oneSplat({ scale: [2, 1, 3] }));
+    expect(Array.from(packed.subarray(0, 3))).toEqual([1, 2, 3]);
+    expect(packed[7]).toBeCloseTo(0.5, 6);
+    expect(packed[8]).toBeCloseTo(4, 6);
+  });
+});
+
+describe('withSplatSh', () => {
+  test('appends both snippets and requires each', () => {
+    expect(withSplatSh('A', 'B', 'C')).toBe('A\nB\nC');
+    expect(() => withSplatSh('A', undefined, 'C')).toThrow(/splat-sh\.wgsl/);
+    expect(() => withSplatSh('A', 'B', undefined)).toThrow(/splat-relight\.wgsl/);
   });
 });
 

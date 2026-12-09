@@ -46,3 +46,42 @@ describe('splat-tile-render.wgsl contract', () => {
     expect(shader).not.toMatch(/fn\s+evalSh\s*\(/);
   });
 });
+
+describe('tile renderer relight params', () => {
+  const { SplatTileRenderer, TILE_DEBUG_MODES, RELIGHT_PARAMS_OFFSET } = require('../scripts/engine/renderers/splat-tile-renderer.js');
+  const { RELIGHT_VIEW } = require('../scripts/engine/splat-relight.js');
+
+  function written(setup) {
+    const device = { queue: { writeBuffer: jest.fn() } };
+    const renderer = new SplatTileRenderer(device, 'bgra8unorm');
+    renderer.sizeRes = { tilesX: 2, tilesY: 2 };
+    renderer.paramsBuffer = {};
+    setup(renderer);
+    renderer._writeParams(
+      { device, viewMatrix: new Float32Array(16), projectionMatrix: new Float32Array(16), width: 32, height: 32 },
+      { count: 1, shDegree: 0 },
+    );
+    return { f32: renderer.paramsData, u32: renderer.paramsU32 };
+  }
+  const AMOUNT = RELIGHT_PARAMS_OFFSET + 7;
+  const VIEW = RELIGHT_PARAMS_OFFSET + 9;
+
+  test('normals is a tile debug mode', () => {
+    expect(TILE_DEBUG_MODES.normals).toBe(2);
+  });
+
+  test('relight disabled writes amount 0 and the colour view', () => {
+    const { f32, u32 } = written(() => {});
+    expect(f32[AMOUNT]).toBe(0);
+    expect(u32[VIEW]).toBe(RELIGHT_VIEW.color);
+  });
+
+  test('enabled relight writes its amount; normals debug selects the normals view', () => {
+    let { f32, u32 } = written((r) => r.setRelight({ enabled: true, amount: 0.5 }));
+    expect(f32[AMOUNT]).toBe(0.5);
+    expect(u32[VIEW]).toBe(RELIGHT_VIEW.color);
+    ({ u32 } = written((r) => { r.setRelight({ enabled: true }); r.setDebugMode('normals'); }));
+    expect(u32[VIEW]).toBe(RELIGHT_VIEW.normals);
+    expect(u32[42]).toBe(2);
+  });
+});

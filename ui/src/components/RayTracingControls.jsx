@@ -1,6 +1,7 @@
 import React from 'react'
 import { RAY_SETTING_OPTIONS } from '../ray-control-state.js'
-import { ChoiceRow, SliderRow } from './FormControls.jsx'
+import { ChoiceRow } from './FormControls.jsx'
+import { LightControls } from './LightControls.jsx'
 
 const MODES = [
   { value: 'raster', label: 'Raster' },
@@ -15,29 +16,6 @@ function getModeHint(mode, { backend, hasRayScene, hasHybridScene }) {
   if (mode.value === 'hybrid-shadows' && !hasHybridScene) return 'Loads sample scene and activates hybrid shadows'
   if (!hasRayScene) return 'Loads Cornell Box example and starts ' + mode.label
   return `Switch to ${mode.label}`
-}
-
-function VectorControl({ label, value, min, max, step, onChange }) {
-  return (
-    <div className="ray-vector-control">
-      <div className="ray-control-caption">{label}</div>
-      {['X', 'Y', 'Z'].map((axis, index) => (
-        <SliderRow
-          key={axis}
-          label={axis}
-          value={value[index]}
-          min={min}
-          max={max}
-          step={step}
-          onChange={(component) => {
-            const next = [...value]
-            next[index] = component
-            onChange(next)
-          }}
-        />
-      ))}
-    </div>
-  )
 }
 
 export function RayTracingControls({
@@ -121,40 +99,7 @@ export function RayTracingControls({
           ) : (
             <div className="ray-controls-panel">
               <div className="menu-label ray-menu-label">Hybrid Lighting</div>
-              <ChoiceRow
-                label="Light type"
-                value={hybridLight.type}
-                options={['directional', 'point']}
-                onChange={(type) => onChangeHybridLight({ type })}
-              />
-              <SliderRow
-                className="ray-intensity-row"
-                label="Intensity"
-                value={hybridLight.intensity}
-                min={0}
-                max={5}
-                step={0.1}
-                onChange={(intensity) => onChangeHybridLight({ intensity })}
-              />
-              {hybridLight.type === 'directional' ? (
-                <VectorControl
-                  label="Light direction"
-                  value={hybridLight.direction}
-                  min={-1}
-                  max={1}
-                  step={0.1}
-                  onChange={(direction) => onChangeHybridLight({ direction })}
-                />
-              ) : (
-                <VectorControl
-                  label="Light position"
-                  value={hybridLight.position}
-                  min={-10}
-                  max={10}
-                  step={0.1}
-                  onChange={(position) => onChangeHybridLight({ position })}
-                />
-              )}
+              <LightControls light={hybridLight} onChange={onChangeHybridLight} />
               <div className="ray-control-caption">Animation + rendering</div>
               <a href="#" onClick={(event) => { event.preventDefault(); onTogglePause() }}>
                 {paused ? '▶ Resume live scene' : '⏸ Pause live scene'}

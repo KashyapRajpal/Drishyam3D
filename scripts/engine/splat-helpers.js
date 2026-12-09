@@ -10,12 +10,15 @@
 
 import { SH_REST_PER_CHANNEL } from './ply-loader.js';
 import { composeWgsl } from './webgpu-helpers.js';
+import { SPLAT_NORMAL_SLOTS, splatNormal } from './splat-relight.js';
 
 // Floats per splat in the packed storage layout (64 bytes, std-friendly).
-//   [0..2] position xyz, [3] pad
+//   [0..2] position xyz, [3] normal x
 //   [4..6] color rgb,    [7] opacity
-//   [8..10] cov σxx,σxy,σxz, [11] pad
-//   [12..14] cov σyy,σyz,σzz, [15] pad
+//   [8..10] cov σxx,σxy,σxz, [11] normal y
+//   [12..14] cov σyy,σyz,σzz, [15] normal z
+// The normal (shortest scale axis, see splat-relight.js) rides in the former
+// pad lanes; nothing but relightSplat() reads them.
 export const SPLAT_FLOATS = 16;
 export const SPLAT_STRIDE = SPLAT_FLOATS * 4; // bytes
 
@@ -143,6 +146,15 @@ export function packSplats(parsed) {
         out[o + 12] = cov(1, 1); // σyy
         out[o + 13] = cov(1, 2); // σyz
         out[o + 14] = cov(2, 2); // σzz
+
+        const n = splatNormal(
+            rotations[i * 4 + 0], rotations[i * 4 + 1],
+            rotations[i * 4 + 2], rotations[i * 4 + 3],
+            scales[i * 3 + 0], scales[i * 3 + 1], scales[i * 3 + 2],
+        );
+        out[o + SPLAT_NORMAL_SLOTS[0]] = n[0];
+        out[o + SPLAT_NORMAL_SLOTS[1]] = n[1];
+        out[o + SPLAT_NORMAL_SLOTS[2]] = n[2];
     }
 
     return out;
@@ -176,15 +188,19 @@ export function createSortBuffers(device, count) {
 }
 
 /**
- * Appends the shared SH evaluator (splat-sh.wgsl) to a splat shader. WGSL has
- * no #include, so every colour-shading splat pass is composed through here —
- * the instanced and tile paths then evaluate SH from one source of truth.
- * @param {string} wgslSource shader that declares `shCoeffs` and calls evalSh()
+ * Appends the shared colour snippets — the SH evaluator (splat-sh.wgsl) and the
+ * relight shader (splat-relight.wgsl) — to a splat shader. WGSL has no
+ * #include, so every colour-shading splat pass is composed through here: the
+ * instanced and tile paths then share one source of truth for both.
+ * @param {string} wgslSource shader that declares `shCoeffs`, `Splat`, and calls
+ *                            evalSh() and relightSplat()
  * @param {string} shWgsl     splat-sh.wgsl
+ * @param {string} relightWgsl splat-relight.wgsl
  */
-export function withSplatSh(wgslSource, shWgsl) {
+export function withSplatSh(wgslSource, shWgsl, relightWgsl) {
     if (!shWgsl) throw new Error('splat-sh.wgsl source is required to build splat shaders.');
-    return composeWgsl(wgslSource, shWgsl);
+    if (!relightWgsl) throw new Error('splat-relight.wgsl source is required to build splat shaders.');
+    return composeWgsl(wgslSource, shWgsl, relightWgsl);
 }
 
 /**

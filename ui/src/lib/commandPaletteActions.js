@@ -4,7 +4,7 @@ import { SABERCAT_URL } from './externalLinks.js'
 /**
  * The full (ungated) palette. Gating metadata lives on each action
  * (`example`, `splatOption`, `splatDebugMode`, `postEffects`, `backend`,
- * `gpuPreference`, category 'Splatting'); filterPaletteActions applies it.
+ * `gpuPreference`, `relight`, category 'Splatting'); filterPaletteActions applies it.
  */
 export function buildPaletteActions(h) {
   return [
@@ -35,6 +35,10 @@ export function buildPaletteActions(h) {
     ...Object.entries(SPLAT_DEBUG_LABELS).map(([mode, label]) => (
       { id: `splat-debug-${mode}`, splatDebugMode: mode, label: `Splat Debug: ${label}`, category: 'Splatting', run: () => h.setSplatDebug(mode) }
     )),
+    { id: 'relight-toggle', relight: true, label: 'Relight: On/Off', category: 'Relight', run: h.toggleRelight },
+    { id: 'relight-directional', relight: true, label: 'Relight: Directional light', category: 'Relight', run: () => h.setRelightLightType('directional') },
+    { id: 'relight-point', relight: true, label: 'Relight: Point light', category: 'Relight', run: () => h.setRelightLightType('point') },
+    { id: 'relight-reset', relight: true, label: 'Relight: Reset lights', category: 'Relight', run: h.resetRelightLights },
     { id: 'toggle-stats', label: 'Toggle Real-Time Performance HUD', category: 'View', run: () => h.setShowStats((s) => !s) },
     { id: 'toggle-post-panel', postEffects: true, label: 'Toggle Post-Processing Panel', category: 'Post FX', run: h.toggleEffectsPanel },
     { id: 'post-clear', postEffects: true, label: 'Post FX: Clear All Effects', category: 'Post FX', run: h.clearEffects },
@@ -52,6 +56,7 @@ export function filterPaletteActions(actions, sceneFeatures) {
     if (action.category === 'Splatting' && !sceneFeatures.showSplatControls) return false
     if (action.splatOption && !sceneFeatures.splatOptions[action.splatOption]) return false
     if (action.splatDebugMode && !sceneFeatures.splatDebugModes.includes(action.splatDebugMode)) return false
+    if (action.relight && !sceneFeatures.relight) return false
     if (action.postEffects && !hasPostEffects) return false
     if (action.backend && !sceneFeatures.backends.includes(action.backend)) return false
     if (action.gpuPreference && !sceneFeatures.gpuPreferences.includes(action.gpuPreference)) return false

@@ -1,4 +1,5 @@
 import React from 'react'
+import { rgbToHex, hexToRgb } from '../lib/colorHex.js'
 
 /** Shared control rows (ray-tracing menu, effects panel). Styled by the `ray-*` classes. */
 
@@ -46,6 +47,16 @@ export function CheckboxRow({ label, checked, onChange, className = '' }) {
     <label className={`ray-slider-row ${className}`.trim()}>
       <span>{label}</span>
       <input type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)} />
+    </label>
+  )
+}
+
+/** Colour picker row; value is linear-ish rgb in 0..1, converted to/from the hex the input needs. */
+export function ColorRow({ label, value, onChange, className = '' }) {
+  return (
+    <label className={`ray-slider-row ${className}`.trim()}>
+      <span>{label}</span>
+      <input type="color" value={rgbToHex(value)} onChange={(event) => onChange(hexToRgb(event.target.value))} />
     </label>
   )
 }

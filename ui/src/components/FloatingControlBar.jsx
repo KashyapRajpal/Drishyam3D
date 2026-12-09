@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react'
+import { RelightControls } from './RelightControls.jsx'
 
 export function FloatingControlBar({
   uiMode,
@@ -6,6 +7,8 @@ export function FloatingControlBar({
   backend,
   setBackend,
   sceneFeatures,
+  relight,
+  onChangeRelight,
   splatDebug,
   setSplatDebug,
   showStats,
@@ -23,11 +26,16 @@ export function FloatingControlBar({
 }) {
   const [isModeDropdownOpen, setIsModeDropdownOpen] = useState(false)
   const modeMenuRef = useRef(null)
+  const [isRelightOpen, setIsRelightOpen] = useState(false)
+  const relightMenuRef = useRef(null)
 
   useEffect(() => {
     const handleClickOutside = (e) => {
       if (modeMenuRef.current && !modeMenuRef.current.contains(e.target)) {
         setIsModeDropdownOpen(false)
+      }
+      if (relightMenuRef.current && !relightMenuRef.current.contains(e.target)) {
+        setIsRelightOpen(false)
       }
     }
     document.addEventListener('mousedown', handleClickOutside)
@@ -181,6 +189,27 @@ export function FloatingControlBar({
           <span className="button-icon">🪄</span>
           <span>Debug: {splatDebug}</span>
         </button>
+      )}
+
+      {/* Relight (approximate, splats on WebGPU raster only) */}
+      {sceneFeatures.relight && (
+        <div className="floating-mode-container" ref={relightMenuRef}>
+          <button
+            type="button"
+            className={`floating-button ${relight.enabled || isRelightOpen ? 'active' : ''}`}
+            title="Approximate splat relighting"
+            onClick={() => setIsRelightOpen((v) => !v)}
+          >
+            <span className="button-icon">💡</span>
+            <span>Relight</span>
+          </button>
+          {isRelightOpen && (
+            <div className="floating-mode-dropdown relight-dropdown glass-hud">
+              <div className="dropdown-section-title">RELIGHT (APPROXIMATE)</div>
+              <RelightControls compact relight={relight} onChange={onChangeRelight} />
+            </div>
+          )}
+        </div>
       )}
 
       {/* Stats HUD Toggle */}

@@ -8,6 +8,7 @@ import { useRayCoordinator, useViewportResize } from './hooks/useRayCoordinator.
 import { useEngine } from './hooks/useEngine.js'
 import { useSceneState } from './hooks/useSceneState.js'
 import { useSplatSettings } from './hooks/useSplatSettings.js'
+import { useSplatRelight } from './hooks/useSplatRelight.js'
 import { useRayTracingSettings } from './hooks/useRayTracingSettings.js'
 import { useAssetActions } from './hooks/useAssetActions.js'
 import { useRayModeControls } from './hooks/useRayModeControls.js'
@@ -64,13 +65,14 @@ export default function App() {
   const { sceneKind, hasRayScene, hasHybridScene, rayPaused } = scene
   const splat = useSplatSettings({ engineRef, engineReady, sceneKind, backend })
   const { splatLoaded, splatDebug, splatRenderMode } = splat
+  const splatRelight = useSplatRelight({ engineRef, engineReady, splatLoaded })
   const { raySettings, hybridLight, updateRayTracingSettings, updateHybridLight } =
     useRayTracingSettings({ rayCoordinatorRef, setError })
 
   const assets = useAssetActions({
     engineRef, geometryFactoryRef, rayCoordinatorRef,
     engineReady, backend, setBackend, enginePowerPreference,
-    scene, splat, raySettings, hybridLight, setRenderMode, setError,
+    scene, splat, resetSplatRelight: splatRelight.resetSplatRelight, raySettings, hybridLight, setRenderMode, setError,
   })
   const { selectRayRenderMode, toggleRayPause, resetRayAccumulation } = useRayModeControls({
     rayCoordinatorRef, scene, raySettings, hybridLight, deferToWebGPU: assets.deferToWebGPU, assets, setError,
@@ -105,6 +107,9 @@ export default function App() {
     setShDegree: splat.setShDegree,
     setFlipSplatY: splat.setFlipSplatY,
     setSplatDebug: splat.setSplatDebug,
+    toggleRelight: () => splatRelight.setRelightEnabled((on) => !on),
+    setRelightLightType: splatRelight.setRelightLightType,
+    resetRelightLights: splatRelight.resetRelightLights,
     setShowStats,
     toggleEffectsPanel: post.toggleEffectsPanel,
     clearEffects: post.clearAllEffects,
@@ -145,6 +150,8 @@ export default function App() {
             backend={backend}
             setBackend={setBackend}
             sceneFeatures={sceneFeatures}
+            relight={splatRelight.relight}
+            onChangeRelight={splatRelight.updateRelight}
             splatDebug={splatDebug}
             setSplatDebug={splat.setSplatDebug}
             showStats={showStats}
@@ -179,6 +186,8 @@ export default function App() {
           sceneFeatures={sceneFeatures}
           onSelectShape={scene.selectShape}
           splatLoaded={splatLoaded}
+          relight={splatRelight.relight}
+          onChangeRelight={splatRelight.updateRelight}
           splatDebug={splatDebug}
           setSplatDebug={splat.setSplatDebug}
           splatSort={splat.splatSort}
