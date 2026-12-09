@@ -168,7 +168,7 @@ the **correctness oracle** every approximate configuration is scored against.
 4×8-bit LSD radix over the 32-bit depth key: histogram → prefix-scan → scatter, four passes. `O(N)`
 work, no `log²N` blowup, no power-of-two padding waste. Exact, so `None+Radix` must be
 image-identical to `None+Bitonic` — the cheapest radix correctness check. Reuses
-`splat-radix-sort.wgsl` from the tile renderer, which is why it lands with **tile step 4**.
+`splat-radix-sort.wgsl` from the tile renderer, which is why it landed with **tile step 4** (shipped).
 
 ---
 

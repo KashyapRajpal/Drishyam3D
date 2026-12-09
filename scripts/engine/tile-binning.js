@@ -32,8 +32,20 @@
 export const TILE_SIZE = 16;
 /** Radix block size — key-list capacity is kept a multiple of it (see radix-reference.js). */
 export const LIST_BLOCK = 4096;
-/** Entries the key list starts with, per splat (grown on demand from the readback). */
-export const INITIAL_ENTRIES_PER_SPLAT = 4;
+/**
+ * Entries the key list starts with, per splat (grown on demand from the readback).
+ * WHY 8: measured duplicated-list lengths ranged 1.1–7 entries/splat — e.g. fly S
+ * 25.6k splats → 73k entries (2.85×), plant 85k → 92k (1.08×), fly M 146k → 290k
+ * (1.99×), fly L 302k → 518k (1.72×), and up to ~7× at larger viewports (a splat's
+ * tile footprint grows with resolution, which is not known when the list is first
+ * sized). The renderer regrows once a frame's need passes 90% of capacity
+ * (grownCapacity), and the first readback lands only after a few frames, so the
+ * multiplier must exceed 7 / 0.9 ≈ 7.8 for those frames to fit without overflowing.
+ * Each slot costs 16 bytes (keys + values, two u32 halves each), so 8× is 128 B per
+ * splat; very large clouds hit maxCapacity() instead, which bounds the cost.
+ * Clouds under 8k splats are held to MIN_CAPACITY (64k).
+ */
+export const INITIAL_ENTRIES_PER_SPLAT = 8;
 /** Alpha below which a splat pixel is discarded — same constant as splat.wgsl. */
 export const MIN_ALPHA = 0.00392;
 /** r² slack so float rounding never drops a contributing tile. */

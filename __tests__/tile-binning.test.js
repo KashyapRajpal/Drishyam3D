@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import {
   CUTOFF_MARGIN,
+  INITIAL_ENTRIES_PER_SPLAT,
   LIST_BLOCK,
   MIN_ALPHA,
   SENTINEL_KEY,
@@ -222,8 +223,8 @@ describe('binSplats', () => {
 describe('key-list capacity', () => {
   const maxBinding = 128 * 1024 * 1024;
 
-  test('starts at 4 entries per splat, block-aligned, with a floor', () => {
-    expect(initialCapacity(85329, maxBinding)).toBe(Math.ceil(85329 * 4 / LIST_BLOCK) * LIST_BLOCK);
+  test('starts at INITIAL_ENTRIES_PER_SPLAT entries per splat, block-aligned, with a floor', () => {
+    expect(initialCapacity(85329, maxBinding)).toBe(Math.ceil(85329 * INITIAL_ENTRIES_PER_SPLAT / LIST_BLOCK) * LIST_BLOCK);
     expect(initialCapacity(10, maxBinding)).toBe(64 * 1024);
     expect(initialCapacity(10, maxBinding) % LIST_BLOCK).toBe(0);
   });
@@ -238,5 +239,37 @@ describe('key-list capacity', () => {
   test('never exceeds one storage binding for a two-half u32 buffer', () => {
     expect(maxCapacity(maxBinding)).toBe(16 * 1024 * 1024);
     expect(grownCapacity(1 << 20, 1e9, maxBinding)).toBe(maxCapacity(maxBinding));
+  });
+
+  // Duplicated-list lengths measured on the cluster-fly ladder (see the WHY comment
+  // on INITIAL_ENTRIES_PER_SPLAT). Each must fit its initial list with no regrow.
+  const measured = [
+    { scene: 'fly S', splats: 25_600, entries: 73_000 },
+    { scene: 'plant', splats: 85_000, entries: 92_000 },
+    { scene: 'fly M', splats: 146_000, entries: 290_000 },
+    { scene: 'fly L', splats: 302_000, entries: 518_000 },
+    // Upper end of the measured range (~7 entries/splat at a large viewport).
+    { scene: 'dense 7x', splats: 302_000, entries: 7 * 302_000 },
+  ];
+
+  test.each(measured)('$scene ($splats splats, $entries entries) fits without regrowth', ({ splats, entries }) => {
+    const cap = initialCapacity(splats, maxBinding);
+    expect(entries).toBeLessThanOrEqual(cap);
+    expect(grownCapacity(cap, entries, maxBinding)).toBe(cap);
+  });
+
+  test('the per-splat multiplier clears the worst measured ratio under the 90% grow threshold', () => {
+    const worst = Math.max(...measured.map((m) => m.entries / m.splats));
+    expect(INITIAL_ENTRIES_PER_SPLAT * 0.9).toBeGreaterThan(worst);
+  });
+
+  test('the initial capacity never exceeds maxCapacity, for any splat count or binding size', () => {
+    for (const bytes of [16 * 1024 * 1024, maxBinding, 256 * 1024 * 1024, 2 * 1024 * 1024 * 1024]) {
+      for (const n of [0, 1, 10, 25_600, 302_000, 1_000_000, 10_000_000, 100_000_000]) {
+        const cap = initialCapacity(n, bytes);
+        expect(cap).toBeLessThanOrEqual(maxCapacity(bytes));
+        expect(cap % LIST_BLOCK).toBe(0);
+      }
+    }
   });
 });
