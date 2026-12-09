@@ -52,11 +52,9 @@ export function createScene(gl, canvas, camera) {
         return _drawable;
     }
 
-    function setDrawable(nextDrawable, logSource = 'setDrawable') {
+    function setDrawable(nextDrawable) {
         if (nextDrawable === _drawable) return false;
-        console.log(`${logSource}: previous drawable was`, getDrawableName(_drawable));
         _drawable = nextDrawable;
-        console.log(`${logSource}: drawable set to`, getDrawableName(_drawable));
         forceUpdate({ reinitScript: true });
         return true;
     }
@@ -175,7 +173,6 @@ export function createScene(gl, canvas, camera) {
             gl.drawElements(gl.TRIANGLES, d.vertexCount, d.indexType, 0);
             const err = gl.getError();
             if (err !== gl.NO_ERROR) console.warn('GL error after unlit debug draw:', err);
-            else console.log('Unlit debug draw completed (check the canvas).');
         } catch (e) {
             console.warn('Unlit debug draw failed:', e);
         }
@@ -186,7 +183,8 @@ export function createScene(gl, canvas, camera) {
         modelViewMatrix: null,
     };
 
-    let then = 0;
+    // Timestamp of the last rendered frame; null until one has rendered since start/resume.
+    let then = null;
     let active = true; // Set to false permanently by destroy().
     let paused = false;
     let rafPending = false;
@@ -211,7 +209,8 @@ export function createScene(gl, canvas, camera) {
         rafPending = false;
         if (!active || paused) return;
         now *= 0.001; // Convert to seconds
-        const deltaTime = now - then;
+        // First frame since start/resume: report 0, not the time since page load.
+        const deltaTime = then === null ? 0 : now - then;
         then = now;
 
         // Rolling FPS (update display every ~500ms).
@@ -345,12 +344,7 @@ export function createScene(gl, canvas, camera) {
 
     return {
         start: () => {
-            console.log('start() called. Current drawable name:', getDrawableName(getDrawable()));
-            
             forceUpdate({ reinitScript: true });
-
-            console.log('start() completed. Current drawable name:', getDrawableName(getDrawable()));
-            
         },
         pause: () => {
             paused = true;
@@ -358,29 +352,20 @@ export function createScene(gl, canvas, camera) {
         resume: () => {
             if (!active || !paused) return;
             paused = false;
-            then = 0;
+            then = null;
             forceUpdate();
         },
         updateProgramInfo: (newProgramInfo) => {
-            console.log('updateProgramInfo called. Current drawable name:', getDrawableName(getDrawable()));
-            
             programInfo = newProgramInfo;
             forceUpdate();
-
-            console.log('updateProgramInfo completed. Current drawable name:', getDrawableName(getDrawable()));
-            
         },
         updateUserScript: (newUserScript) => {
-            console.trace('updateUserScript stack');
-            console.log('updateUserScript called. Current drawable name:', getDrawableName(getDrawable()));
             userScript = newUserScript;
             forceUpdate({ reinitScript: false });
-            console.log('updateUserScript completed. Current drawable name:', getDrawableName(getDrawable()));
         },
         getDrawable: () => getDrawable(),
         loadGeometry: (newDrawable) => {
-            const updated = setDrawable(newDrawable, 'loadGeometry');
-            console.trace('loadGeometry stack');
+            setDrawable(newDrawable);
         },
         getStats: () => ({
             backend: 'webgl',

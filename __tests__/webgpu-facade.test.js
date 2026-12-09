@@ -1,5 +1,15 @@
+// The raster drawable the fake scene currently holds (what loadGeometry installed).
+const mockRaster = { current: null };
+
+// Stands in for the Worker client: the real one uses import.meta, which Jest cannot parse.
+const mockSplatLoader = { load: jest.fn(), destroy: jest.fn() };
+jest.mock('../scripts/engine/splat-loader-client.js', () => ({
+  createSplatLoaderClient: () => mockSplatLoader,
+}));
+
 const mockScene = {
-  loadGeometry: jest.fn(),
+  loadGeometry: jest.fn((drawable) => { mockRaster.current = drawable; }),
+  getRasterDrawable: jest.fn(() => mockRaster.current),
   updatePipeline: jest.fn(),
   updateUserScript: jest.fn(),
   setRayTracingShader: jest.fn(() => true),
@@ -43,9 +53,10 @@ jest.mock('../scripts/engine/webgpu-helpers.js', () => ({
 }));
 
 import { initWebGPUEngine, createWebGPUGeometryFactory } from '../scripts/engine/webgpu-facade.js';
+import { shCoeffCount, mirrorPackedSplatsY, mirrorShCoeffsY } from '../scripts/engine/splat-helpers.js';
 
 describe('WebGPU Facade', () => {
-  const fakeDevice = { id: 'device' };
+  const fakeDevice = { id: 'device', destroy: jest.fn() };
   const fakeContext = { id: 'context' };
   const fakeCanvas = {
     addEventListener: jest.fn(),
@@ -274,5 +285,213 @@ describe('WebGPU Facade', () => {
     mockScene.getStats.mockReturnValueOnce(undefined);
 
     expect(result.getStats()).toEqual({ adapter: 'Unknown GPU' });
+  });
+});
+
+/**
+ * Fake GPUDevice whose buffers hold real bytes: writeBuffer and copyBufferToBuffer
+ * move data, and mapAsync resolves with what the staging buffer received. With
+ * `holdMaps`, mapAsync stays pending until `releaseMaps()` (to race a readback).
+ */
+function createFakeGpu() {
+  const pendingMaps = [];
+  const device = {
+    limits: { maxStorageBufferBindingSize: 1 << 30, maxBufferSize: 1 << 30 },
+    holdMaps: false,
+    destroy: jest.fn(),
+    releaseMaps: () => pendingMaps.splice(0).forEach((resolve) => resolve()),
+    createBuffer: jest.fn(({ size }) => {
+      const bytes = new Uint8Array(size);
+      return {
+        size,
+        bytes,
+        destroy: jest.fn(),
+        unmap: jest.fn(),
+        getMappedRange: () => bytes.buffer,
+        mapAsync: jest.fn(() => new Promise((resolve) => {
+          if (device.holdMaps) pendingMaps.push(resolve);
+          else resolve();
+        })),
+      };
+    }),
+    createCommandEncoder: jest.fn(() => {
+      const copies = [];
+      return {
+        copyBufferToBuffer: (src, srcOffset, dst, dstOffset, byteLength) => copies.push(() => {
+          dst.bytes.set(src.bytes.subarray(srcOffset, srcOffset + byteLength), dstOffset);
+        }),
+        finish: () => copies,
+      };
+    }),
+    queue: {
+      writeBuffer: jest.fn((buffer, offset, data) => {
+        buffer.bytes.set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), offset);
+      }),
+      submit: jest.fn((commands) => commands.forEach((copies) => copies.forEach((copy) => copy()))),
+    },
+  };
+  return device;
+}
+
+function readFloats(buffer) {
+  return new Float32Array(buffer.bytes.buffer.slice(0, buffer.size));
+}
+
+/** A parsed-and-packed cloud as the splat loader client would return it. */
+function makeSplatPayload(count, shDegree = 0, seed = 1) {
+  const packed = new Float32Array(count * 16);
+  for (let i = 0; i < packed.length; i++) packed[i] = Math.sin((i + seed) * 0.37) * 3 + 0.5;
+  const shCoeffs = shDegree > 0
+    ? Float32Array.from({ length: count * shCoeffCount(shDegree) * 3 }, (_, i) => Math.cos(i * 0.21 + seed))
+    : null;
+  return {
+    packed,
+    positions: Float32Array.from({ length: count * 3 }, (_, i) => Math.sin(i * 0.9 + seed)),
+    shCoeffs,
+    shDegree,
+    count,
+    bounds: { center: [0, 0, 0], radius: 1 },
+    sourceTransform: { center: [1, 2, 3], radius: 4 },
+  };
+}
+
+describe('WebGPU facade splat flip and teardown', () => {
+  const canvas = { addEventListener: jest.fn(), removeEventListener: jest.fn(), clientWidth: 800, clientHeight: 600, width: 800, height: 600 };
+  const scriptSource = 'function init(){}\nfunction update(){}';
+  const shaderSources = { wgsl: 'mesh shader' };
+
+  beforeAll(() => {
+    global.GPUBufferUsage = { MAP_READ: 1, COPY_SRC: 4, COPY_DST: 8, STORAGE: 128 };
+    global.GPUMapMode = { READ: 1 };
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockRaster.current = null;
+    mockSplatLoader.load.mockReset();
+  });
+
+  async function bootWithGpu(gpu) {
+    mockInitWebGPU.mockResolvedValueOnce({ device: gpu, context: { id: 'context' }, format: 'bgra8unorm' });
+    return initWebGPUEngine({ canvas, shaderSources, scriptSource, onError: jest.fn() });
+  }
+
+  test('flipping twice restores the original packed and SH data', async () => {
+    const gpu = createFakeGpu();
+    const engine = await bootWithGpu(gpu);
+    const payload = makeSplatPayload(5, 1);
+    const original = payload.packed.slice();
+    const originalSh = payload.shCoeffs.slice();
+    mockSplatLoader.load.mockResolvedValueOnce(payload);
+
+    const loaded = await engine.loadSplats(new ArrayBuffer(8), { flipY: false });
+    expect(mockScene.getRasterDrawable()).toBe(loaded);
+
+    const flipped = await engine.setSplatFlipY(true);
+    const expectedPacked = original.slice();
+    mirrorPackedSplatsY(expectedPacked, 5);
+    const expectedSh = originalSh.slice();
+    mirrorShCoeffsY(expectedSh, 5, 1);
+    expect(flipped).not.toBe(loaded);
+    expect(mockScene.getRasterDrawable()).toBe(flipped);
+    expect(readFloats(flipped.storageBuffer)).toEqual(expectedPacked);
+    expect(readFloats(flipped.shBuffer)).toEqual(expectedSh);
+    expect(flipped.bounds).toEqual(payload.bounds);
+    expect(flipped.sourceTransform).toEqual(payload.sourceTransform);
+
+    const restored = await engine.setSplatFlipY(false);
+    expect(readFloats(restored.storageBuffer)).toEqual(original);
+    expect(readFloats(restored.shBuffer)).toEqual(originalSh);
+    expect(restored.cullGrid).toBeDefined();
+    expect(restored.positions).toBeUndefined();
+  });
+
+  test('a splat with no SH degree flips, leaving the placeholder SH buffer alone', async () => {
+    const gpu = createFakeGpu();
+    const engine = await bootWithGpu(gpu);
+    const payload = makeSplatPayload(4, 0);
+    const expected = payload.packed.slice();
+    mirrorPackedSplatsY(expected, 4);
+    mockSplatLoader.load.mockResolvedValueOnce(payload);
+    await engine.loadSplats(new ArrayBuffer(8), { flipY: false });
+
+    const flipped = await engine.setSplatFlipY(true);
+    expect(flipped.shDegree).toBe(0);
+    expect(flipped.shBuffer.size).toBe(16); // createShStorageBuffer's placeholder
+    expect(readFloats(flipped.storageBuffer)).toEqual(expected);
+  });
+
+  test('a load during a pending flip discards the flip', async () => {
+    const gpu = createFakeGpu();
+    const engine = await bootWithGpu(gpu);
+    mockSplatLoader.load.mockResolvedValueOnce(makeSplatPayload(5, 0, 1));
+    await engine.loadSplats(new ArrayBuffer(8), { flipY: false });
+
+    gpu.holdMaps = true;
+    const flipping = engine.setSplatFlipY(true);
+    mockSplatLoader.load.mockResolvedValueOnce(makeSplatPayload(3, 0, 9));
+    const loading = engine.loadSplats(new ArrayBuffer(8), { flipY: true });
+    gpu.releaseMaps();
+
+    expect(await flipping).toBeNull();
+    const loaded = await loading;
+    expect(loaded.count).toBe(3);
+    expect(mockScene.getRasterDrawable()).toBe(loaded);
+    expect(mockScene.loadGeometry).toHaveBeenLastCalledWith(loaded);
+  });
+
+  test('a superseded load resolves to null and does not replace the scene', async () => {
+    const gpu = createFakeGpu();
+    const engine = await bootWithGpu(gpu);
+    let resolveFirst;
+    mockSplatLoader.load
+      .mockReturnValueOnce(new Promise((resolve) => { resolveFirst = resolve; }))
+      .mockResolvedValueOnce(makeSplatPayload(2, 0, 4));
+
+    const first = engine.loadSplats(new ArrayBuffer(8));
+    const second = await engine.loadSplats(new ArrayBuffer(8));
+    resolveFirst(makeSplatPayload(7, 0, 5));
+
+    expect(await first).toBeNull();
+    expect(mockScene.getRasterDrawable()).toBe(second);
+    expect(second.count).toBe(2);
+  });
+
+  test('the latest flip request wins over a pending one, including a no-op back to the loaded state', async () => {
+    const gpu = createFakeGpu();
+    const engine = await bootWithGpu(gpu);
+    mockSplatLoader.load.mockResolvedValueOnce(makeSplatPayload(4, 0));
+    const loaded = await engine.loadSplats(new ArrayBuffer(8), { flipY: false });
+
+    gpu.holdMaps = true;
+    const pendingFlip = engine.setSplatFlipY(true);
+    const revert = engine.setSplatFlipY(false);
+    gpu.releaseMaps();
+
+    expect(await pendingFlip).toBeNull();
+    expect(await revert).toBeNull();
+    expect(mockScene.getRasterDrawable()).toBe(loaded);
+  });
+
+  test('flip is a no-op when the requested state is already loaded or nothing is loaded', async () => {
+    const gpu = createFakeGpu();
+    const engine = await bootWithGpu(gpu);
+    expect(await engine.setSplatFlipY(true)).toBeNull();
+    mockSplatLoader.load.mockResolvedValueOnce(makeSplatPayload(4, 0));
+    await engine.loadSplats(new ArrayBuffer(8), { flipY: true });
+    expect(await engine.setSplatFlipY(true)).toBeNull();
+    expect(gpu.createCommandEncoder).not.toHaveBeenCalled();
+  });
+
+  test('destroy destroys the device once, after the scene has released its buffers', async () => {
+    const gpu = createFakeGpu();
+    const engine = await bootWithGpu(gpu);
+
+    engine.destroy();
+    engine.destroy();
+
+    expect(gpu.destroy).toHaveBeenCalledTimes(1);
+    expect(mockScene.destroy).toHaveBeenCalledTimes(1);
+    expect(mockScene.destroy.mock.invocationCallOrder[0]).toBeLessThan(gpu.destroy.mock.invocationCallOrder[0]);
   });
 });

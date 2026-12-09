@@ -4,7 +4,6 @@
  * @license MIT
  */
 
-import { initWebGLEngine } from './webgl-facade.js';
 import { initWebGPUEngine } from './webgpu-facade.js';
 
 /**
@@ -26,5 +25,7 @@ export async function initEngine({ canvas, backend = 'webgl', shaderSources, scr
     if (backend === 'webgpu') {
         return initWebGPUEngine({ canvas, shaderSources, scriptSource, onError, powerPreference });
     }
+    // Loaded on demand: the WebGL engine (and scene.js) stays out of the main chunk.
+    const { initWebGLEngine } = await import('./webgl-facade.js');
     return initWebGLEngine({ canvas, shaderSources, scriptSource, onError });
 }

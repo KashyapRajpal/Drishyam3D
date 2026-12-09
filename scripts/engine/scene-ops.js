@@ -5,7 +5,6 @@
  */
 
 import { parseGltfForBackend } from './gltf-parser.js';
-import { parseMeshPly } from './mesh-ply-loader.js';
 
 const IMAGE_RE = /\.(jpe?g|png|webp)$/i;
 
@@ -220,7 +219,8 @@ export async function loadSplatFile({ engine, file, flipY = true }) {
     }
     const arrayBuffer = await file.arrayBuffer();
     const drawable = await engine.loadSplats(arrayBuffer, { flipY });
-    frameCamera(engine.camera, drawable);
+    // null when a newer load superseded this one; that load frames the camera.
+    if (drawable) frameCamera(engine.camera, drawable);
     return drawable;
 }
 
@@ -238,7 +238,10 @@ export async function loadMeshFile({ engine, files }) {
     if (!plyFile) throw new Error('Select a .ply mesh file.');
     const imgFile = list.find((f) => IMAGE_RE.test(f.name));
 
-    const meshData = parseMeshPly(await plyFile.arrayBuffer());
+    // Parsed off-thread by the shared splat worker (inline when Workers are unavailable).
+    // Imported lazily: splat-loader-client.js uses import.meta, which Jest's babel graph cannot load.
+    const { getSharedSplatLoader } = await import('./splat-loader-client.js');
+    const meshData = await getSharedSplatLoader().parseMeshPly(await plyFile.arrayBuffer());
     meshData.name = plyFile.name.replace(/\.ply$/i, '');
 
     let textureBitmap = null;

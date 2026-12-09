@@ -31,6 +31,19 @@ export const SH_REST_PER_CHANNEL = { 0: 0, 1: 3, 2: 8, 3: 15 };
  */
 export const SH_REST_FLIP_Y = new Set([0, 3, 4, 8, 9, 10]);
 
+/**
+ * Sign (+1 or -1) of each non-DC SH coefficient of `degree` under y -> -y: -1 for
+ * the basis functions in SH_REST_FLIP_Y, +1 otherwise. Indexed by coefficient
+ * (the rgb triple at `k * 3` in the coefficient-major packed layout).
+ * Shared by mirrorYInPlace and mirrorShCoeffsY (splat-helpers.js).
+ * @param {number} degree
+ * @returns {Array<1|-1>}
+ */
+export function shMirrorYSigns(degree) {
+    const count = SH_REST_PER_CHANNEL[degree] ?? 0;
+    return Array.from({ length: count }, (_, k) => (SH_REST_FLIP_Y.has(k) ? -1 : 1));
+}
+
 /** Highest SH degree fully covered by `restPerChannel` stored coefficients. */
 export function shDegreeFromRestCount(restPerChannel) {
     if (restPerChannel >= 15) return 3;
@@ -38,6 +51,15 @@ export function shDegreeFromRestCount(restPerChannel) {
     if (restPerChannel >= 3) return 1;
     return 0;
 }
+
+// Vertex properties read as scalars, in `vals` slot order (see parsePly).
+const VERTEX_SCALARS = [
+    'x', 'y', 'z',
+    'f_dc_0', 'f_dc_1', 'f_dc_2',
+    'opacity',
+    'scale_0', 'scale_1', 'scale_2',
+    'rot_0', 'rot_1', 'rot_2', 'rot_3',
+];
 
 // PLY property type -> { size in bytes, DataView getter name }.
 const PLY_TYPES = {
@@ -144,19 +166,28 @@ export function parsePly(arrayBuffer) {
     }
 
     // Per-property byte offset within a vertex record.
-    const offsets = {};
+    const offsets = new Map();
     let running = 0;
     for (const p of properties) {
-        offsets[p.name] = { off: running, get: p.type.get };
+        offsets.set(p.name, { off: running, get: p.type.get });
         running += p.type.size;
     }
 
     const view = new DataView(arrayBuffer, dataOffset);
-    const has = (name) => name in offsets;
-    const read = (base, name) => {
-        const p = offsets[name];
-        return view[p.get](base + p.off, littleEndian);
-    };
+
+    // Read plan, resolved once before the vertex loop: every property the loop
+    // needs becomes a numeric byte offset, so the per-vertex code does no name
+    // lookup. The all-float32 little-endian case (every standard 3DGS file) calls
+    // view.getFloat32 directly; any other layout takes the generic path, which
+    // dispatches the DataView getter named by the property type.
+    const fast = littleEndian && properties.every((p) => p.type.get === 'getFloat32');
+    const has = VERTEX_SCALARS.map((name) => offsets.has(name));
+    const plan = [];
+    VERTEX_SCALARS.forEach((name, slot) => {
+        const p = offsets.get(name);
+        if (p) plan.push({ slot, off: p.off, get: p.get });
+    });
+    const vals = new Float64Array(VERTEX_SCALARS.length);
 
     const positions = new Float32Array(vertexCount * 3);
     const colors = new Float32Array(vertexCount * 3);
@@ -168,20 +199,24 @@ export function parsePly(arrayBuffer) {
     // Count the contiguous f_rest_* run, then keep only the coefficients of the
     // highest degree the file fully covers (a partial degree is unusable).
     let restCount = 0;
-    while (has(`f_rest_${restCount}`)) restCount++;
+    while (offsets.has(`f_rest_${restCount}`)) restCount++;
     const restPerChannel = Math.floor(restCount / 3);
     const shDegree = shDegreeFromRestCount(restPerChannel);
     const shPerChannel = SH_REST_PER_CHANNEL[shDegree];
 
-    // Resolve the DataView accessors once, in output order (coefficient-major
-    // rgb triples), instead of rebuilding `f_rest_N` strings per vertex.
-    const shReaders = [];
+    // Output order is coefficient-major rgb triples; resolve each source
+    // property's offset and getter once, in that order.
+    const shStride = shPerChannel * 3;
+    const shOff = new Int32Array(shStride);
+    const shGet = new Array(shStride);
     for (let k = 0; k < shPerChannel; k++) {
         for (let c = 0; c < 3; c++) {
-            shReaders.push(offsets[`f_rest_${c * restPerChannel + k}`]);
+            const n = k * 3 + c;
+            const p = offsets.get(`f_rest_${c * restPerChannel + k}`);
+            shOff[n] = p.off;
+            shGet[n] = p.get;
         }
     }
-    const shStride = shPerChannel * 3;
     const shCoeffs = shPerChannel > 0 ? new Float32Array(vertexCount * shStride) : null;
 
     let cx = 0, cy = 0, cz = 0;
@@ -189,9 +224,14 @@ export function parsePly(arrayBuffer) {
     for (let i = 0; i < vertexCount; i++) {
         const base = i * stride;
 
-        const x = has('x') ? read(base, 'x') : 0;
-        const y = has('y') ? read(base, 'y') : 0;
-        const z = has('z') ? read(base, 'z') : 0;
+        for (let k = 0; k < plan.length; k++) {
+            const { slot, off, get } = plan[k];
+            vals[slot] = fast ? view.getFloat32(base + off, true) : view[get](base + off, littleEndian);
+        }
+
+        const x = has[0] ? vals[0] : 0;
+        const y = has[1] ? vals[1] : 0;
+        const z = has[2] ? vals[2] : 0;
         // Preserve the file's coordinate frame verbatim (see mirrorYInPlace for the flip).
         positions[i * 3 + 0] = x;
         positions[i * 3 + 1] = y;
@@ -199,21 +239,21 @@ export function parsePly(arrayBuffer) {
         cx += x; cy += y; cz += z;
 
         // Color from SH degree-0 DC term (default mid-grey if absent).
-        colors[i * 3 + 0] = has('f_dc_0') ? 0.5 + SH_C0 * read(base, 'f_dc_0') : 0.5;
-        colors[i * 3 + 1] = has('f_dc_1') ? 0.5 + SH_C0 * read(base, 'f_dc_1') : 0.5;
-        colors[i * 3 + 2] = has('f_dc_2') ? 0.5 + SH_C0 * read(base, 'f_dc_2') : 0.5;
+        colors[i * 3 + 0] = has[3] ? 0.5 + SH_C0 * vals[3] : 0.5;
+        colors[i * 3 + 1] = has[4] ? 0.5 + SH_C0 * vals[4] : 0.5;
+        colors[i * 3 + 2] = has[5] ? 0.5 + SH_C0 * vals[5] : 0.5;
 
-        opacities[i] = has('opacity') ? sigmoid(read(base, 'opacity')) : 1;
+        opacities[i] = has[6] ? sigmoid(vals[6]) : 1;
 
-        scales[i * 3 + 0] = has('scale_0') ? Math.exp(read(base, 'scale_0')) : 1;
-        scales[i * 3 + 1] = has('scale_1') ? Math.exp(read(base, 'scale_1')) : 1;
-        scales[i * 3 + 2] = has('scale_2') ? Math.exp(read(base, 'scale_2')) : 1;
+        scales[i * 3 + 0] = has[7] ? Math.exp(vals[7]) : 1;
+        scales[i * 3 + 1] = has[8] ? Math.exp(vals[8]) : 1;
+        scales[i * 3 + 2] = has[9] ? Math.exp(vals[9]) : 1;
 
         // Rotation quaternion stored as (rot_0..3); normalize and canonicalize (qw > 0).
-        let qw = has('rot_0') ? read(base, 'rot_0') : 1;
-        let qx = has('rot_1') ? read(base, 'rot_1') : 0;
-        let qy = has('rot_2') ? read(base, 'rot_2') : 0;
-        let qz = has('rot_3') ? read(base, 'rot_3') : 0;
+        let qw = has[10] ? vals[10] : 1;
+        let qx = has[11] ? vals[11] : 0;
+        let qy = has[12] ? vals[12] : 0;
+        let qz = has[13] ? vals[13] : 0;
         const len = Math.hypot(qw, qx, qy, qz) || 1;
         qw /= len;
         qx /= len;
@@ -234,9 +274,10 @@ export function parsePly(arrayBuffer) {
         // SH rest terms, verbatim (mirrorYInPlace sign-corrects them if flipped).
         if (shCoeffs) {
             const shBase = i * shStride;
-            for (let n = 0; n < shStride; n++) {
-                const p = shReaders[n];
-                shCoeffs[shBase + n] = view[p.get](base + p.off, littleEndian);
+            if (fast) {
+                for (let n = 0; n < shStride; n++) shCoeffs[shBase + n] = view.getFloat32(base + shOff[n], true);
+            } else {
+                for (let n = 0; n < shStride; n++) shCoeffs[shBase + n] = view[shGet[n]](base + shOff[n], littleEndian);
             }
         }
     }
@@ -341,12 +382,12 @@ export function mirrorYInPlace(parsed) {
     }
 
     if (shCoeffs) {
-        const shPerChannel = SH_REST_PER_CHANNEL[shDegree];
-        const shStride = shPerChannel * 3;
+        const signs = shMirrorYSigns(shDegree);
+        const shStride = signs.length * 3;
         for (let i = 0; i < count; i++) {
             const shBase = i * shStride;
-            for (const k of SH_REST_FLIP_Y) {
-                if (k >= shPerChannel) continue;
+            for (let k = 0; k < signs.length; k++) {
+                if (signs[k] > 0) continue;
                 shCoeffs[shBase + k * 3 + 0] = -shCoeffs[shBase + k * 3 + 0];
                 shCoeffs[shBase + k * 3 + 1] = -shCoeffs[shBase + k * 3 + 1];
                 shCoeffs[shBase + k * 3 + 2] = -shCoeffs[shBase + k * 3 + 2];

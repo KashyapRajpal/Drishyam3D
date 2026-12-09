@@ -21,6 +21,8 @@ import { GpuTimer } from './gpu-timer.js';
 import { PostChain } from './post/post-chain.js';
 import { buildEffectCatalog, describeCatalog } from './post/effect-catalog.js';
 
+const IDENTITY_MATRIX = createIdentityMatrix();
+
 export function createWebGPUScene(device, context, format, canvas, camera) {
     let rasterDrawable = null;
     let rayDrawable = null;
@@ -28,7 +30,9 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
     let active = true; // Set to false permanently by destroy().
     let destroyed = false;
     let paused = false;
-    let then = 0;
+    // Timestamp of the last rendered frame; null until one has rendered since
+    // start/resume/mode switch, so the first delta is 0 rather than page-load time.
+    let then = null;
     let fpsAccum = 0, fpsCount = 0, displayFps = 0, displayMs = 0;
     let rafPending = false; // Guard against rAF loop accumulation
     // Matrices of the last rendered frame, for screen-space overlays (getViewState).
@@ -54,7 +58,12 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
     const postChain = new PostChain(device, format);
     let postCatalog = [];
     let postColor = null;
+    let postColorView = null; // created once with postColor, not per frame
     let postColorSize = [0, 0];
+    // Per-scene model matrix handed to the user script (reset in place each frame).
+    const modelMatrix = createIdentityMatrix();
+    // Perspective matrix, rebuilt only when its inputs change (see cachedProjection).
+    let projectionCache = null;
     let rayShaderReady = false;
     let hybridShadersReady = false;
     let hybridShadowReady = false;
@@ -136,13 +145,25 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
         if (postColor && postColorSize[0] === width && postColorSize[1] === height) return;
         postColor?.destroy();
         postColor = createRenderTargetTexture(device, width, height, format);
+        postColorView = postColor.createView();
         postColorSize = [width, height];
     }
 
     function releasePostColor() {
         postColor?.destroy();
         postColor = null;
+        postColorView = null;
         postColorSize = [0, 0];
+    }
+
+    function cachedProjection(fieldOfView, aspect, zNear, zFar) {
+        const c = projectionCache;
+        if (c && c.fieldOfView === fieldOfView && c.aspect === aspect && c.zNear === zNear && c.zFar === zFar) {
+            return c.matrix;
+        }
+        const matrix = createPerspectiveMatrix(fieldOfView, aspect, zNear, zFar);
+        projectionCache = { fieldOfView, aspect, zNear, zFar, matrix };
+        return matrix;
     }
 
     function forceUpdate({ reinitScript = false } = {}) {
@@ -178,7 +199,9 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
         const frameStartTime = performance.now();
         gpuTimer.beginFrame();
         now *= 0.001;
-        const deltaTime = now - then;
+        // First frame since start/resume/mode switch: report 0, not the time since
+        // page load. The FPS block below skips non-positive deltas, so no sample either.
+        const deltaTime = then === null ? 0 : now - then;
         then = now;
 
         // Rolling FPS (update display every ~500ms).
@@ -214,8 +237,10 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
         const boundsRadius = current?.bounds?.radius ?? 0;
         const zFar = Math.max(100, (camera.zoom + boundsRadius) * 2 + 10);
         const zNear = Math.max(0.1, zFar / 1000);
-        const projectionMatrix = createPerspectiveMatrix(fieldOfView, aspect, zNear, zFar);
+        const projectionMatrix = cachedProjection(fieldOfView, aspect, zNear, zFar);
 
+        // Kept per frame: user scripts get `camera` and may write its target/zoom/
+        // rotation directly, without calling updateViewMatrix() themselves.
         camera.updateViewMatrix();
         const viewMatrix = camera.getViewMatrix();
         viewState = {
@@ -227,8 +252,10 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
             bounds: current.bounds ?? null,
         };
 
-        // The user script mutates sceneState.modelViewMatrix as the model matrix.
-        sceneState.modelViewMatrix = createIdentityMatrix();
+        // The user script mutates sceneState.modelViewMatrix as the model matrix. The
+        // matrix is reset to identity in place; renderers copy it out during record().
+        modelMatrix.set(IDENTITY_MATRIX);
+        sceneState.modelViewMatrix = modelMatrix;
         if (renderMode === 'raster' || renderMode === 'hybrid-shadows') {
             try { userScript.update(sceneState, deltaTime); } catch (e) { /* ignore */ }
         }
@@ -244,7 +271,7 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
         const frame = {
             device,
             encoder,
-            targetView: usePost ? postColor.createView() : targetView,
+            targetView: usePost ? postColorView : targetView,
             camera,
             viewMatrix,
             projectionMatrix,
@@ -298,7 +325,7 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
         resume() {
             if (!active || !paused) return;
             paused = false;
-            then = 0;
+            then = null;
             forceUpdate();
         },
 
@@ -337,13 +364,6 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
         setSplatReduction(mode) {
             splatRenderer.setReduction(mode);
             if (rasterDrawable?.kind === 'splat') splatRenderer.prepare(rasterDrawable);
-            forceUpdate();
-        },
-
-        setSplatSort(mode) {
-            // setSort() re-prepares internally (the render bind group holds the
-            // active backend's index buffer), so no prepare() call here.
-            splatRenderer.setSort(mode);
             forceUpdate();
         },
 
@@ -445,7 +465,7 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
                 rendererFor(rasterDrawable, 'raster')?.prepare(rasterDrawable);
             }
             renderMode = nextMode;
-            then = 0;
+            then = null;
             forceUpdate();
         },
 
@@ -573,7 +593,7 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
                 triangleCount: drawable?.kind === 'mesh' ? drawable.vertexCount / 3 : 0,
                 splatCount: total,
                 reductionMode: info?.mode ?? 'none',
-                sortMode: info?.sort ?? 'bitonic',
+                sortMode: info?.sort ?? 'radix',
                 // Splats actually drawn after reduction (== total when not culling).
                 visibleSplats: (info && info.visible >= 0) ? info.visible : total,
                 splatRenderMode: isSplat ? (activeSplatRenderer === splatTileRenderer ? 'tile' : 'instanced') : null,

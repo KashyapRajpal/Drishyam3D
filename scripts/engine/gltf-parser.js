@@ -4,11 +4,15 @@
  * @license MIT
  */
 
-import { composeTRSMatrix, createIdentityMatrix, multiplyMatrices } from './matrix.js';
+import { composeTRSMatrix, createIdentityMatrix, invertMatrix, multiplyMatrices } from './matrix.js';
 import { createSequentialIndices, decodeGltfAccessor } from './gltf-accessors.js';
 import { parseGltfContainer } from './gltf-container.js';
 import { generateVertexNormals } from './gltf-geometry.js';
-import { prepareRayScene } from './raytracing/core/ray-scene.js';
+import {
+    computeGeometryBounds,
+    computeSceneBounds,
+    prepareRayScene,
+} from './raytracing/core/ray-scene.js';
 import { uploadGltfWebGL, uploadGltfWebGPU } from './gltf-upload.js';
 
 export { getWebGLComponentType } from './gltf-upload.js';
@@ -45,9 +49,12 @@ function defaultMaterial() {
     };
 }
 
-/** Converts retained glTF scene data into the shared ray-scene contract. */
-export function assetToRayScene(asset) {
-    if (asset.rayScene) return asset.rayScene;
+/**
+ * Lists the ray-scene geometries, instances and materials for a parsed asset.
+ * Geometry is shared per (mesh, primitive) and references the source arrays
+ * without copying them.
+ */
+function assetToRayInputs(asset) {
     if (asset.meshes && asset.nodes) {
         const geometries = [];
         const instances = [];
@@ -79,15 +86,9 @@ export function assetToRayScene(asset) {
                 });
             });
         }
-        return prepareRayScene({
-            geometries,
-            instances,
-            materials: asset.materials,
-            lights: [],
-            environment: { color: [0, 0, 0] },
-        });
+        return { geometries, instances, materials: asset.materials };
     }
-    return prepareRayScene({
+    return {
         geometries: [{
             id: 0,
             revision: 0,
@@ -103,8 +104,49 @@ export function assetToRayScene(asset) {
             worldMatrix: createIdentityMatrix(),
         }],
         materials: [asset.material || defaultMaterial()],
+    };
+}
+
+/** Copies and indexes the ray inputs into a PreparedRayScene. This is the expensive step. */
+function buildRayScene(asset) {
+    return prepareRayScene({
+        ...assetToRayInputs(asset),
         lights: [],
         environment: { color: [0, 0, 0] },
+    });
+}
+
+/** World-space scene bounds, computed from the source positions without preparing a copy. */
+function rayInputBounds({ geometries, instances }) {
+    return computeSceneBounds({
+        geometries: geometries.map((geometry) => ({ bounds: computeGeometryBounds(geometry.positions) })),
+        instances: instances.map((instance) => ({
+            geometryIndex: instance.geometryIndex,
+            worldMatrix: new Float32Array(instance.worldMatrix || createIdentityMatrix()),
+        })),
+    });
+}
+
+/** Converts retained glTF scene data into the shared ray-scene contract. */
+export function assetToRayScene(asset) {
+    if (asset.rayScene) return asset.rayScene;
+    return buildRayScene(asset);
+}
+
+/**
+ * Defines `asset.rayScene` as a getter that builds the prepared scene on first read
+ * and returns the same object afterwards. The source arrays it reads are retained by
+ * the asset, so the deferred build needs nothing else from parsing.
+ */
+function defineLazyRayScene(asset) {
+    let preparedRayScene = null;
+    Object.defineProperty(asset, 'rayScene', {
+        get() {
+            preparedRayScene ??= buildRayScene(asset);
+            return preparedRayScene;
+        },
+        enumerable: true,
+        configurable: true,
     });
 }
 
@@ -148,9 +190,7 @@ export function assetToRasterPrimitives(asset) {
  */
 export async function parseGltf(gl, source) {
     const asset = await parseGltfAsset(source);
-    const drawable = uploadGltfWebGL(gl, asset);
-    console.log('GLTF model parsed successfully:', drawable, drawable._debug);
-    return drawable;
+    return uploadGltfWebGL(gl, asset);
 }
 
 /**
@@ -544,8 +584,18 @@ export async function parseGltfAsset(source) {
     };
     asset.rasterPrimitives = assetToRasterPrimitives(asset);
     if (!asset.rasterPrimitives.length) throw new Error('Selected glTF scene does not contain triangle primitives.');
-    asset.rayScene = assetToRayScene(asset);
-    asset.bounds = asset.rayScene.bounds;
+    // Node transforms are checked here, where they are cheap to check. Full vertex
+    // validation runs with the deferred build because it costs about as much as the copy.
+    const rayInputs = assetToRayInputs(asset);
+    rayInputs.instances.forEach((instance, instanceIndex) => {
+        try {
+            invertMatrix(instance.worldMatrix);
+        } catch (_error) {
+            throw new Error(`Invalid RayScene:\nInstance ${instanceIndex}.worldMatrix must be invertible.`);
+        }
+    });
+    asset.bounds = rayInputBounds(rayInputs);
+    defineLazyRayScene(asset);
 
     // Legacy aliases keep existing single-primitive upload paths working until RT-010B.
     const firstPrimitive = asset.rasterPrimitives[0];
