@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react'
 import { initEngine } from '@engine/app-facade.js'
 import { createDefaultCube, createDefaultTexturedCube, createSphere, createTexturedSphere } from '@engine/geometry.js'
 import { createWebGPUGeometryFactory } from '@engine/webgpu-facade.js'
-import { setupSettings } from '@engine/settings.js'
 import logoJpg from '@assets/logo/drishyam3d_logo.jpg'
 import { buildBootSources } from '../bundledSources.js'
 
@@ -60,7 +59,6 @@ export function useEngine({
         }
       }
 
-      setupSettings(() => {})
       geometryFactoryRef.current = backend === 'webgpu'
         ? createWebGPUGeometryFactory(engine.device, logoJpg)
         : {

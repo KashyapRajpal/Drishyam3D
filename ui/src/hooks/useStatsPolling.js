@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { statsEqual } from '../lib/statsEqual.js'
+import { isProgressiveRenderMode } from '../scene-features.js'
 
 /** Polls engine (or CPU ray coordinator) stats while something displays them. */
 export function useStatsPolling({ engineRef, rayCoordinatorRef, engineReady, showStats, renderMode, showTileDensity }) {
@@ -8,7 +9,7 @@ export function useStatsPolling({ engineRef, rayCoordinatorRef, engineReady, sho
   const lastRef = useRef(null)
 
   useEffect(() => {
-    const progressive = renderMode === 'raytrace-cpu' || renderMode === 'raytrace-gpu'
+    const progressive = isProgressiveRenderMode(renderMode)
     // The density legend reads its summary from stats, so poll for it too.
     if ((!showStats && !progressive && !showTileDensity) || !engineReady) return
     const engine = renderMode === 'raytrace-cpu' ? rayCoordinatorRef.current : engineRef.current
