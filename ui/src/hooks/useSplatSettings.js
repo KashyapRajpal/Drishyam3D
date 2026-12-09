@@ -8,7 +8,6 @@ export function useSplatSettings({ engineRef, engineReady, sceneKind, backend })
   const [splatDebug, setSplatDebug] = useState('off')
   const [shDegree, setShDegree] = useState(3)
   const [splatRenderMode, setSplatRenderMode] = useState('instanced')
-  const [splatSort, setSplatSort] = useState('bitonic')
   const [splatReduction, setSplatReduction] = useState('none')
   const [flipSplatY, setFlipSplatY] = useState(true)
 
@@ -25,7 +24,6 @@ export function useSplatSettings({ engineRef, engineReady, sceneKind, backend })
 
   useEngineSetting(engineRef, engineReady, 'setSplatShDegree', shDegree, [splatLoaded])
   useEngineSetting(engineRef, engineReady, 'setSplatRenderMode', splatRenderMode, [splatLoaded])
-  useEngineSetting(engineRef, engineReady, 'setSplatSort', splatSort, [splatLoaded])
   useEngineSetting(engineRef, engineReady, 'setSplatReduction', splatReduction, [splatLoaded])
   useEngineSetting(engineRef, engineReady, 'setSplatFlipY', flipSplatY, [splatLoaded])
 
@@ -33,7 +31,6 @@ export function useSplatSettings({ engineRef, engineReady, sceneKind, backend })
     setSplatDebug('off')
     setShDegree(3)
     setSplatRenderMode('instanced')
-    setSplatSort('bitonic')
     setSplatReduction('none')
     setFlipSplatY(true)
   }
@@ -43,7 +40,6 @@ export function useSplatSettings({ engineRef, engineReady, sceneKind, backend })
     splatDebug, setSplatDebug,
     shDegree, setShDegree,
     splatRenderMode, setSplatRenderMode,
-    splatSort, setSplatSort,
     splatReduction, setSplatReduction,
     flipSplatY, setFlipSplatY,
     resetSplatSettings,

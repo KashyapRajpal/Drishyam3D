@@ -1,6 +1,6 @@
-import React from 'react'
+import React, { memo } from 'react'
 
-function TreeNode({ node, activePath, openFiles, onSelectFile, onToggleFolder, expandedFolders }) {
+function TreeNodeView({ node, activePath, openFiles, onSelectFile, onToggleFolder, expandedFolders }) {
   if (node.type === 'folder') {
     const isExpanded = expandedFolders[node.path] !== false
     return (
@@ -52,6 +52,8 @@ function TreeNode({ node, activePath, openFiles, onSelectFile, onToggleFolder, e
   )
 }
 
+const TreeNode = memo(TreeNodeView)
+
 export function FileExplorer({
   shaderTree,
   sceneTree,
@@ -69,10 +71,10 @@ export function FileExplorer({
       <div className="explorer-header">
         <span className="explorer-title">EXPLORER</span>
         <div className="explorer-actions">
-          <button type="button" className="icon-btn" title="Open Local File" onClick={onOpenLocalFile}>
+          <button type="button" className="icon-btn" title="Open Local File" onClick={() => onOpenLocalFile()}>
             📄
           </button>
-          <button type="button" className="icon-btn" title="Load Asset Folder" onClick={onLoadAssetFolder}>
+          <button type="button" className="icon-btn" title="Load Asset Folder" onClick={() => onLoadAssetFolder()}>
             📂
           </button>
         </div>

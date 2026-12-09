@@ -8,7 +8,7 @@ import {
   clearEffects,
   moveEffect,
 } from '../lib/effectStack.js'
-import { useEngineSetting } from './useEngineSetting.js'
+import { createFrameCoalescer } from '../lib/rafCoalesce.js'
 
 /** Post-processing stack state, engine sync and panel handlers. */
 export function usePostEffects({ engineRef, engineReady, postEffectIds }) {
@@ -40,7 +40,15 @@ export function usePostEffects({ engineRef, engineReady, postEffectIds }) {
     [effectStack, postEffectKey],
   )
 
-  useEngineSetting(engineRef, engineReady, 'setPostEffects', engineEffectStack)
+  // Slider drags change the stack many times a frame; the engine gets the latest one per frame.
+  const pusher = useMemo(
+    () => createFrameCoalescer((stack) => engineRef.current?.setPostEffects?.(stack)),
+    [engineRef],
+  )
+  useEffect(() => {
+    if (engineReady) pusher.push(engineEffectStack)
+  }, [engineReady, engineEffectStack, pusher])
+  useEffect(() => () => pusher.cancel(), [pusher])
 
   return {
     effectCatalog,

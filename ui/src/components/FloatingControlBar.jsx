@@ -1,4 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react'
+import { isProgressiveRenderMode } from '../scene-features.js'
+import { formatSppProgress, isSppDone } from '../lib/sppProgress.js'
 import { RelightControls } from './RelightControls.jsx'
 
 export function FloatingControlBar({
@@ -49,7 +51,7 @@ export function FloatingControlBar({
     'hybrid-shadows': '📦 Hybrid Shadows',
   }
 
-  const isProgressive = renderMode === 'raytrace-cpu' || renderMode === 'raytrace-gpu'
+  const isProgressive = isProgressiveRenderMode(renderMode)
   const canSwitchBackend = sceneFeatures.backends.length > 1
   const hasModeChoice = sceneFeatures.renderModes.length > 1
   const offersMode = (mode) => sceneFeatures.renderModes.includes(mode)
@@ -160,7 +162,10 @@ export function FloatingControlBar({
       {/* Progressive Path Tracing Controls */}
       {isProgressive && (
         <div className="floating-ray-status">
-          <span className="spp-badge">{stats?.spp || 0} SPP</span>
+          <span className="spp-badge">
+            {formatSppProgress(stats?.spp, stats?.sppCap)} SPP
+            {isSppDone(stats?.spp, stats?.sppCap) && ' · done'}
+          </span>
           {onTogglePause && (
             <button
               type="button"

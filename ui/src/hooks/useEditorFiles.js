@@ -1,11 +1,14 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { openTextFile, saveTextFile } from '../lib/fileAccess.js'
 import {
   roleForLocalFile,
   editorModeForPath,
   isReadOnlyPath,
   applyFileToEngine,
+  resolveApplyTarget,
+  markFileDirty,
 } from '../lib/editorFiles.js'
+import { createDebouncer } from '../lib/debounce.js'
 import {
   sceneScriptPath,
   defaultVertPath,
@@ -15,6 +18,9 @@ import {
   initialOpenFiles,
 } from '../bundledSources.js'
 
+// Auto Apply compiles once typing pauses, not on every keystroke.
+const AUTO_APPLY_DELAY_MS = 350
+
 /** Code editor state: tabs, contents, load/save/apply, and the editor shortcuts. */
 export function useEditorFiles({ engineRef, setError, setUiMode, setShowEditorPanel, setIsCommandPaletteOpen }) {
   const [openFiles, setOpenFiles] = useState(initialOpenFiles)
@@ -23,9 +29,24 @@ export function useEditorFiles({ engineRef, setError, setUiMode, setShowEditorPa
   const [fileContents, setFileContents] = useState(() => ({ ...editableDefaults }))
   const [expandedFolders, setExpandedFolders] = useState({})
 
+  // Callbacks read the latest contents through refs so their identity stays stable:
+  // the explorer's rows are memoised on them and must not re-render per keystroke.
+  const fileContentsRef = useRef(fileContents)
+  fileContentsRef.current = fileContents
+  const applyLatestRef = useRef(null)
+  applyLatestRef.current = handleApply
+
+  // The debounced call carries only the path: handleApply reads the latest contents when it runs.
+  const autoApply = useMemo(
+    () => createDebouncer((path) => applyLatestRef.current?.(path), AUTO_APPLY_DELAY_MS),
+    [],
+  )
+  useEffect(() => () => autoApply.cancel(), [autoApply])
+
   const loadFileContent = useCallback(async (path) => {
     if (!path) return ''
-    if (fileContents[path] !== undefined) return fileContents[path]
+    const cached = fileContentsRef.current[path]
+    if (cached !== undefined) return cached
     if (path.startsWith('local/')) return ''
     const fileLoader = fileContentMap[path]
     if (!fileLoader) return ''
@@ -43,7 +64,7 @@ export function useEditorFiles({ engineRef, setError, setUiMode, setShowEditorPa
       }
     }
     return ''
-  }, [fileContents])
+  }, [])
 
   useEffect(() => {
     if (activeTabPath && fileContents[activeTabPath] === undefined) {
@@ -51,7 +72,7 @@ export function useEditorFiles({ engineRef, setError, setUiMode, setShowEditorPa
     }
   }, [activeTabPath, fileContents, loadFileContent])
 
-  async function handleOpenLocalFile() {
+  const handleOpenLocalFile = useCallback(async () => {
     try {
       const result = await openTextFile()
       if (!result) return
@@ -75,7 +96,7 @@ export function useEditorFiles({ engineRef, setError, setUiMode, setShowEditorPa
     } catch (err) {
       setError(`Open File Error: ${err?.message || String(err)}`)
     }
-  }
+  }, [setUiMode, setShowEditorPanel, setError])
 
   async function handleSaveActiveFile() {
     const activeFile = openFiles.find((f) => f.path === activeTabPath)
@@ -93,19 +114,27 @@ export function useEditorFiles({ engineRef, setError, setUiMode, setShowEditorPa
 
   function handleFileContentChange(path, val) {
     setFileContents((prev) => ({ ...prev, [path]: val }))
-    setOpenFiles((prev) =>
-      prev.map((f) => (f.path === path ? { ...f, isDirty: true } : f))
-    )
+    setOpenFiles((prev) => markFileDirty(prev, path))
     if (autoRefresh) {
-      handleApply(path, val)
+      // A queued apply for another file runs now, so that file's last edit is not dropped.
+      if (autoApply.pending()?.[0] !== path) autoApply.flush()
+      autoApply.call(path)
     }
   }
 
-  function handleApply(targetPath = activeTabPath, contentOverride = null) {
+  function handleApply(targetArg) {
+    const targetPath = resolveApplyTarget(targetArg, activeTabPath)
+    // Read-only engine files are not applied; nothing to report.
+    if (isReadOnlyPath(targetPath)) return
+
+    // This apply covers a queued auto-apply of the same file; one for another file runs first.
+    if (autoApply.pending()?.[0] === targetPath) autoApply.cancel()
+    else autoApply.flush()
+
     const e = engineRef.current
     if (!e) return setError('Engine not initialized')
 
-    const getContent = (p) => (p === targetPath && contentOverride !== null ? contentOverride : (fileContents[p] ?? ''))
+    const getContent = (p) => fileContents[p] ?? ''
     const result = applyFileToEngine(e, { targetPath, getContent, defaultVertPath, defaultFragPath, sceneScriptPath })
     if (result !== undefined) setError(result)
   }
@@ -130,15 +159,16 @@ export function useEditorFiles({ engineRef, setError, setUiMode, setShowEditorPa
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [activeTabPath, openFiles, fileContents])
 
-  async function selectFile(path) {
+  const selectFile = useCallback(async (path) => {
     await loadFileContent(path)
-    if (!openFiles.some((f) => f.path === path)) {
+    setOpenFiles((prev) => {
+      if (prev.some((f) => f.path === path)) return prev
       const name = path.split('/').pop()
       const role = path.includes('/engine/') ? 'readonly' : 'editable'
-      setOpenFiles((prev) => [...prev, { path, name, role, isDirty: false }])
-    }
+      return [...prev, { path, name, role, isDirty: false }]
+    })
     setActiveTabPath(path)
-  }
+  }, [loadFileContent])
 
   function closeTab(path) {
     const next = openFiles.filter((f) => f.path !== path)
@@ -146,9 +176,9 @@ export function useEditorFiles({ engineRef, setError, setUiMode, setShowEditorPa
     if (activeTabPath === path && next.length) setActiveTabPath(next[0].path)
   }
 
-  function toggleFolder(path) {
+  const toggleFolder = useCallback((path) => {
     setExpandedFolders((prev) => ({ ...prev, [path]: prev[path] === false }))
-  }
+  }, [])
 
   function resetActiveFile() {
     setFileContents((prev) => ({ ...prev, [activeTabPath]: editableDefaults[activeTabPath] ?? '' }))

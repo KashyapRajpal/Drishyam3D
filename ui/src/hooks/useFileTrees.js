@@ -1,21 +1,16 @@
 import { useMemo } from 'react'
-import { buildTree } from '../lib/fileTree.js'
+import { buildTree, shaderFilesForBackend } from '../lib/fileTree.js'
 import { shaderFiles, engineFiles, sceneFiles } from '../bundledSources.js'
+
+// Engine and scene files are fixed at build time, so their trees are built once.
+const engineTree = buildTree(engineFiles, 'scripts/engine/')
+const sceneTree = buildTree(sceneFiles, 'scripts/')
 
 /** Explorer trees; the shader tree only lists shaders the active backend can use. */
 export function useFileTrees(backend) {
-  const visibleShaderFiles = useMemo(() => {
-    return Object.fromEntries(
-      Object.entries(shaderFiles).filter(([path]) => {
-        if (backend === 'webgpu') return path.endsWith('.wgsl')
-        return path.endsWith('.vert') || path.endsWith('.frag') || path.endsWith('.glsl')
-      })
-    )
-  }, [backend])
-
-  return {
-    shaderTree: buildTree(visibleShaderFiles, 'assets/shaders/'),
-    engineTree: buildTree(engineFiles, 'scripts/engine/'),
-    sceneTree: buildTree(sceneFiles, 'scripts/'),
-  }
+  const shaderTree = useMemo(
+    () => buildTree(shaderFilesForBackend(shaderFiles, backend), 'assets/shaders/'),
+    [backend],
+  )
+  return { shaderTree, engineTree, sceneTree }
 }

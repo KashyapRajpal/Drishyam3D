@@ -30,19 +30,29 @@ describe('command palette gating', () => {
 
   test('instanced splat: splat actions, no examples, WebGL switch hidden', () => {
     const v = ids({ sceneKind: 'splat', backend: 'webgpu' })
-    expect(v).toEqual(expect.arrayContaining(['splat-sort-radix', 'splat-reduct-culled', 'splat-debug-points', 'splat-sh-0']))
+    expect(v).toEqual(expect.arrayContaining(['splat-reduct-culled', 'splat-debug-points', 'splat-sh-0']))
     expect(v).not.toContain('splat-debug-tile-density')
     expect(v).not.toContain('cornell-cpu')
     expect(v).not.toContain('backend-gl')
   })
 
-  test('tile splat hides sort/reduction options and swaps the debug views', () => {
+  test('tile splat hides the reduction options and swaps the debug views', () => {
     const v = ids({ sceneKind: 'splat', backend: 'webgpu', splatRenderMode: 'tile' })
-    expect(v).not.toContain('splat-sort-bitonic')
     expect(v).not.toContain('splat-reduct-none')
+    expect(v).not.toContain('splat-reduct-culled')
     expect(v).toContain('splat-debug-tile-density')
     expect(v).not.toContain('splat-debug-points')
     expect(v).toContain('splat-render-tile')
+  })
+
+  test('no sort action exists for any scene: the splat sort is always radix', () => {
+    expect(all.some((a) => a.id.includes('sort') || a.label.includes('Sort'))).toBe(false)
+    for (const state of [
+      { sceneKind: 'splat', backend: 'webgpu' },
+      { sceneKind: 'splat', backend: 'webgpu', splatRenderMode: 'tile' },
+    ]) {
+      expect(ids(state).some((id) => id.includes('sort'))).toBe(false)
+    }
   })
 
   test('mesh scene is WebGPU-only', () => {

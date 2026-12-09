@@ -16,14 +16,23 @@ import { POWER_PREFERENCES } from '../../scripts/engine/webgpu-helpers.js'
  * - mesh:      user-loaded triangle-mesh .ply (WebGPU only)
  * - splat:     user-loaded 3D Gaussian splat .ply / .spz (WebGPU only)
  */
-export const SCENE_KINDS = ['primitive', 'cornell', 'sample', 'gltf', 'mesh', 'splat']
+export const SCENE_KINDS = Object.freeze(['primitive', 'cornell', 'sample', 'gltf', 'mesh', 'splat'])
 
-const ALL_RENDER_MODES = ['raster', 'raytrace-cpu', 'raytrace-gpu', 'hybrid-shadows']
+const ALL_RENDER_MODES = Object.freeze(['raster', 'raytrace-cpu', 'raytrace-gpu', 'hybrid-shadows'])
+const ALL_BACKENDS = Object.freeze(['webgpu', 'webgl'])
+const WEBGPU_ONLY = Object.freeze(['webgpu'])
+const NO_OPTIONS = Object.freeze([])
+const GPU_PREFERENCE_OPTIONS = Object.freeze([...POWER_PREFERENCES])
 
 /** Maps the `kind` returned by loadAssetFiles/loadAssetFromDirectory to a scene kind. */
 export function sceneKindFromAsset(assetKind) {
   if (assetKind === 'splat' || assetKind === 'mesh') return assetKind
   return 'gltf'
+}
+
+/** Progressive path tracing (CPU or GPU): the only modes that accumulate samples. */
+export function isProgressiveRenderMode(renderMode) {
+  return renderMode === 'raytrace-cpu' || renderMode === 'raytrace-gpu'
 }
 
 /**
@@ -36,11 +45,16 @@ export const MESH_POST_EFFECTS = Object.freeze(['blur', 'dof'])
 export const SPLAT_POST_EFFECTS = Object.freeze(['blur'])
 
 function postEffectsFor(backend, renderMode, effects) {
-  return backend === 'webgpu' && renderMode === 'raster' ? effects : []
+  return backend === 'webgpu' && renderMode === 'raster' ? effects : NO_OPTIONS
 }
 
 function relightFor(sceneKind, backend, renderMode) {
   return sceneKind === 'splat' && backend === 'webgpu' && renderMode === 'raster'
+}
+
+/** Sample cap (max accumulated spp) only means something while path tracing. */
+function sampleCapFor(renderMode) {
+  return isProgressiveRenderMode(renderMode)
 }
 
 /**
@@ -53,13 +67,13 @@ export function lightGizmoVisible({ features, relightEnabled, isVisualTest = fal
 }
 
 function gpuPreferencesFor(backend) {
-  return backend === 'webgpu' ? POWER_PREFERENCES : []
+  return backend === 'webgpu' ? GPU_PREFERENCE_OPTIONS : NO_OPTIONS
 }
 
-const ALL_SPLAT_OPTIONS = Object.freeze({ sort: true, reduction: true })
+const ALL_SPLAT_OPTIONS = Object.freeze({ reduction: true })
 // The tile renderer always orders with its own radix sort and rejects
 // off-screen splats in preprocess.
-const TILE_SPLAT_OPTIONS = Object.freeze({ sort: false, reduction: false })
+const TILE_SPLAT_OPTIONS = Object.freeze({ reduction: false })
 
 /**
  * Debug views each splat renderer actually implements. Only these are offered,
@@ -77,9 +91,14 @@ export const SPLAT_DEBUG_LABELS = Object.freeze({
   normals: 'Normals (Relight)',
 })
 
-/** Why a splat option is disabled, for tooltips. Null when it is enabled. */
+/**
+ * Why a splat option is disabled, for tooltips. Null when it is enabled, and
+ * null for an option this table does not know about (nothing to disable).
+ */
 export function splatOptionDisabledReason(features, option) {
-  if (features.splatOptions[option]) return null
+  const options = features?.splatOptions
+  if (!options || !(option in options)) return null
+  if (options[option]) return null
   return 'Not used by the Tile renderer'
 }
 
@@ -96,19 +115,24 @@ export function splatOptionDisabledReason(features, option) {
  *   showExamples: boolean,
  *   showShapes: boolean,
  *   showSplatControls: boolean,
- *   splatOptions: { sort: boolean, reduction: boolean },
+ *   splatOptions: { reduction: boolean },
  *   splatDebugModes: string[],
  *   renderModes: string[],
  *   backends: string[],
  *   gpuPreferences: string[],
  *   postEffects: string[],
  *   relight: boolean,
+ *   sampleCap: boolean,
  * }}
  *   gpuPreferences: WebGPU adapter choices ('high-performance' / 'low-power').
  *   Empty on WebGL, which has no adapter choice. Gated on the passed backend, so
  *   it holds for every scene kind, including splats.
  *   relight: approximate splat relighting; WebGPU raster splats only (the
  *   engine has no relight path on WebGL or in the ray-traced modes).
+ *   sampleCap: the max-samples (spp cap) slider; true only while path tracing
+ *   (CPU or GPU), since that is the only mode that accumulates samples.
+ *   splatOptions: the splat matrix options the active renderer honours. Sort is
+ *   not an option: the splat sort is always radix.
  */
 export function getSceneFeatures({ sceneKind, backend, hasRayScene = false, hasHybridScene = false, splatRenderMode = 'instanced', renderMode = 'raster' }) {
   // Built-in and example scenes act as a showcase: every render mode is offered,
@@ -119,12 +143,13 @@ export function getSceneFeatures({ sceneKind, backend, hasRayScene = false, hasH
       showShapes: true,
       showSplatControls: false,
       splatOptions: ALL_SPLAT_OPTIONS,
-      splatDebugModes: [],
+      splatDebugModes: NO_OPTIONS,
       renderModes: ALL_RENDER_MODES,
-      backends: ['webgpu', 'webgl'],
+      backends: ALL_BACKENDS,
       gpuPreferences: gpuPreferencesFor(backend),
       postEffects: postEffectsFor(backend, renderMode, MESH_POST_EFFECTS),
       relight: relightFor(sceneKind, backend, renderMode),
+      sampleCap: sampleCapFor(renderMode),
     }
   }
 
@@ -136,10 +161,11 @@ export function getSceneFeatures({ sceneKind, backend, hasRayScene = false, hasH
       splatOptions: splatRenderMode === 'tile' ? TILE_SPLAT_OPTIONS : ALL_SPLAT_OPTIONS,
       splatDebugModes: splatRenderMode === 'tile' ? SPLAT_DEBUG_MODES.tile : SPLAT_DEBUG_MODES.instanced,
       renderModes: ['raster'],
-      backends: ['webgpu'],
+      backends: WEBGPU_ONLY,
       gpuPreferences: gpuPreferencesFor(backend),
       postEffects: postEffectsFor(backend, renderMode, SPLAT_POST_EFFECTS),
       relight: relightFor(sceneKind, backend, renderMode),
+      sampleCap: sampleCapFor(renderMode),
     }
   }
 
@@ -155,11 +181,12 @@ export function getSceneFeatures({ sceneKind, backend, hasRayScene = false, hasH
     showShapes: false,
     showSplatControls: false,
     splatOptions: ALL_SPLAT_OPTIONS,
-    splatDebugModes: [],
-    renderModes,
-    backends: sceneKind === 'mesh' ? ['webgpu'] : ['webgpu', 'webgl'],
+    splatDebugModes: NO_OPTIONS,
+    renderModes: Object.freeze(renderModes),
+    backends: sceneKind === 'mesh' ? WEBGPU_ONLY : ALL_BACKENDS,
     gpuPreferences: gpuPreferencesFor(backend),
     postEffects: postEffectsFor(backend, renderMode, MESH_POST_EFFECTS),
     relight: relightFor(sceneKind, backend, renderMode),
+    sampleCap: sampleCapFor(renderMode),
   }
 }

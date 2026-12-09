@@ -1,4 +1,25 @@
-import { buildTree, normalizePath } from '../ui/src/lib/fileTree.js'
+import { buildTree, normalizePath, shaderFilesForBackend } from '../ui/src/lib/fileTree.js'
+
+describe('shaderFilesForBackend', () => {
+  const files = {
+    '../../assets/shaders/default.wgsl': 1,
+    '../../assets/shaders/default.vert': 2,
+    '../../assets/shaders/default.frag': 3,
+    '../../assets/shaders/lines.glsl': 4,
+  }
+
+  test('WebGPU lists only WGSL shaders', () => {
+    expect(Object.keys(shaderFilesForBackend(files, 'webgpu'))).toEqual(['../../assets/shaders/default.wgsl'])
+  })
+
+  test('WebGL lists the GLSL-style stages', () => {
+    expect(Object.keys(shaderFilesForBackend(files, 'webgl'))).toEqual([
+      '../../assets/shaders/default.vert',
+      '../../assets/shaders/default.frag',
+      '../../assets/shaders/lines.glsl',
+    ])
+  })
+})
 
 describe('normalizePath', () => {
   test('strips the leading ../../ from glob keys', () => {

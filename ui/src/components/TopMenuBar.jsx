@@ -21,8 +21,6 @@ export function TopMenuBar({
   onChangeRelight,
   splatDebug,
   setSplatDebug,
-  splatSort,
-  setSplatSort,
   splatReduction,
   setSplatReduction,
   splatRenderMode,
@@ -238,12 +236,8 @@ export function TopMenuBar({
               {sceneFeatures.showSplatControls && (
                 <>
                   <div className="menu-separator" />
-                  <div className="menu-section-header">Splat Ordering & Culling</div>
+                  <div className="menu-section-header">Splat Culling & Renderer</div>
                   {[
-                    { axis: 'Sort', option: 'sort', value: splatSort, set: setSplatSort, opts: [
-                        { k: 'bitonic', l: 'Bitonic' },
-                        { k: 'radix', l: 'Radix' },
-                    ] },
                     { axis: 'Reduction', option: 'reduction', value: splatReduction, set: setSplatReduction, opts: [
                         { k: 'none', l: 'None' },
                         { k: 'culled', l: 'Culled' },

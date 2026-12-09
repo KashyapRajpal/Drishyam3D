@@ -1,4 +1,4 @@
-import React, { useState, useRef, useCallback } from 'react'
+import React, { useState, useRef, useCallback, useMemo, Suspense } from 'react'
 import logoJpg from '@assets/logo/drishyam3d_logo.jpg'
 import { loadPowerPreference, savePowerPreference } from './lib/gpuPreference.js'
 import { buildPaletteActions, filterPaletteActions } from './lib/commandPaletteActions.js'
@@ -16,13 +16,13 @@ import { usePostEffects } from './hooks/usePostEffects.js'
 import { useStatsPolling } from './hooks/useStatsPolling.js'
 import { useFullscreen } from './hooks/useFullscreen.js'
 import { useFileTrees } from './hooks/useFileTrees.js'
+import { useStableFunctions } from './hooks/useStableFunctions.js'
 import { EffectsPanel } from './components/EffectsPanel.jsx'
 import { ViewportCanvases } from './components/ViewportCanvases.jsx'
 import { RayTracingControls } from './components/RayTracingControls.jsx'
 import { FloatingControlBar } from './components/FloatingControlBar.jsx'
 import { TopMenuBar } from './components/TopMenuBar.jsx'
 import { FileExplorer } from './components/FileExplorer.jsx'
-import { CodeEditorPanel } from './components/CodeEditorPanel.jsx'
 import { StatsOverlay } from './components/StatsOverlay.jsx'
 import { CommandPalette } from './components/CommandPalette.jsx'
 import { ShortcutsModal } from './components/ShortcutsModal.jsx'
@@ -32,6 +32,9 @@ import { LightGizmo } from './components/LightGizmo.jsx'
 
 // Keeps off-screen light markers clear of the View-mode floating toolbar.
 const VIEW_MODE_GIZMO_INSET = Object.freeze({ top: 104 })
+
+// Loaded on first use: CodeMirror is only shown in Studio mode, so View mode never downloads it.
+const CodeEditorPanel = React.lazy(() => import('./components/CodeEditorPanel.jsx').then((m) => ({ default: m.CodeEditorPanel })))
 
 export default function App() {
   const isVisualTest = typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('test')
@@ -86,20 +89,29 @@ export default function App() {
   const stats = useStatsPolling({ engineRef, rayCoordinatorRef, engineReady, showStats, renderMode, showTileDensity })
   const { isFullscreen, toggleFullscreen } = useFullscreen()
 
-  const changePowerPreference = (next) => {
-    setPowerPreference(savePowerPreference(next))
-  }
-
-  const sceneFeatures = getSceneFeatures({ sceneKind, backend, hasRayScene, hasHybridScene, splatRenderMode, renderMode })
+  // Memoised on primitive inputs so the feature object (and everything keyed on it) is stable.
+  const sceneFeatures = useMemo(
+    () => getSceneFeatures({ sceneKind, backend, hasRayScene, hasHybridScene, splatRenderMode, renderMode }),
+    [sceneKind, backend, hasRayScene, hasHybridScene, splatRenderMode, renderMode],
+  )
   const postEffectIds = sceneFeatures.postEffects
   const showLightGizmo = lightGizmoVisible({ features: sceneFeatures, relightEnabled: splatRelight.relight.enabled, isVisualTest })
   // Stable, so the gizmo's per-frame loop is not restarted on every render.
   const getViewState = useCallback(() => engineRef.current?.scene?.getViewState?.() ?? null, [])
-  const changeRelightLight = (light) => splatRelight.updateRelight({ light })
   const post = usePostEffects({ engineRef, engineReady, postEffectIds })
 
-  const commandPaletteActions = filterPaletteActions(buildPaletteActions({
+  // Stable wrappers: each call runs the latest handler, so these identities never change.
+  // Shared by the command palette and the components below.
+  const appCallbacks = useStableFunctions({
+    openCommandPalette: () => setIsCommandPaletteOpen(true),
+    closeCommandPalette: () => setIsCommandPaletteOpen(false),
+    openShortcuts: () => setIsShortcutsOpen(true),
+    closeShortcuts: () => setIsShortcutsOpen(false),
+    changePowerPreference: (next) => setPowerPreference(savePowerPreference(next)),
+    changeRelightLight: (light) => splatRelight.updateRelight({ light }),
     setUiMode,
+    setBackend,
+    setShowStats,
     loadCornellBox: assets.handleLoadCornellBox,
     loadGpuCornellBox: assets.handleLoadGpuCornellBox,
     loadSample: assets.handleLoadSample,
@@ -107,9 +119,6 @@ export default function App() {
     loadAssetFolder: assets.handleLoadAssetFolder,
     openLocalFile: editor.handleOpenLocalFile,
     saveActiveFile: editor.handleSaveActiveFile,
-    setBackend,
-    changePowerPreference,
-    setSplatSort: splat.setSplatSort,
     setSplatReduction: splat.setSplatReduction,
     setSplatRenderMode: splat.setSplatRenderMode,
     setShDegree: splat.setShDegree,
@@ -118,12 +127,16 @@ export default function App() {
     toggleRelight: () => splatRelight.setRelightEnabled((on) => !on),
     setRelightLightType: splatRelight.setRelightLightType,
     resetRelightLights: splatRelight.resetRelightLights,
-    setShowStats,
     toggleEffectsPanel: post.toggleEffectsPanel,
     clearEffects: post.clearAllEffects,
     resetScene: assets.handleResetScene,
-    openShortcuts: () => setIsShortcutsOpen(true),
-  }), sceneFeatures)
+  })
+
+  // Rebuilt only when the feature set changes: the handlers above are stable.
+  const commandPaletteActions = useMemo(
+    () => filterPaletteActions(buildPaletteActions(appCallbacks), sceneFeatures),
+    [appCallbacks, sceneFeatures],
+  )
 
   const { shaderTree, engineTree, sceneTree } = useFileTrees(backend)
 
@@ -137,6 +150,8 @@ export default function App() {
       capabilities={rayCoordinatorRef.current?.getCapabilities?.() || {}}
       paused={rayPaused}
       spp={stats?.spp || 0}
+      sppCap={stats?.sppCap ?? raySettings.maxSamples}
+      showSampleCap={sceneFeatures.sampleCap}
       raySettings={raySettings}
       hybridLight={hybridLight}
       onSelectMode={selectRayRenderMode}
@@ -166,7 +181,7 @@ export default function App() {
             setShowStats={setShowStats}
             renderMode={renderMode}
             setRenderMode={selectRayRenderMode}
-            onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
+            onOpenCommandPalette={appCallbacks.openCommandPalette}
             onResetScene={assets.handleResetScene}
             onToggleFullscreen={toggleFullscreen}
             isFullscreen={isFullscreen}
@@ -185,7 +200,7 @@ export default function App() {
           backend={backend}
           setBackend={setBackend}
           powerPreference={powerPreference}
-          setPowerPreference={changePowerPreference}
+          setPowerPreference={appCallbacks.changePowerPreference}
           uiMode={uiMode}
           setUiMode={setUiMode}
           textured={scene.textured}
@@ -198,8 +213,6 @@ export default function App() {
           onChangeRelight={splatRelight.updateRelight}
           splatDebug={splatDebug}
           setSplatDebug={splat.setSplatDebug}
-          splatSort={splat.splatSort}
-          setSplatSort={splat.setSplatSort}
           splatReduction={splat.splatReduction}
           setSplatReduction={splat.setSplatReduction}
           splatRenderMode={splatRenderMode}
@@ -224,8 +237,8 @@ export default function App() {
           onOpenLocalFile={editor.handleOpenLocalFile}
           onSaveActiveFile={editor.handleSaveActiveFile}
           onResetScene={assets.handleResetScene}
-          onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
-          onOpenShortcutsModal={() => setIsShortcutsOpen(true)}
+          onOpenCommandPalette={appCallbacks.openCommandPalette}
+          onOpenShortcutsModal={appCallbacks.openShortcuts}
           logoJpg={logoJpg}
           renderMode={renderMode}
           RayTracingControlsContent={rayTracingControlsContent}
@@ -272,7 +285,7 @@ export default function App() {
               <LightGizmo
                 light={splatRelight.relight.light}
                 getViewState={getViewState}
-                onChange={changeRelightLight}
+                onChange={appCallbacks.changeRelightLight}
                 edgeInset={uiMode === 'view' ? VIEW_MODE_GIZMO_INSET : undefined}
               />
             )}
@@ -280,33 +293,36 @@ export default function App() {
         </div>
 
         {uiMode === 'edit' && showEditorPanel && (
-          <CodeEditorPanel
-            openFiles={editor.openFiles}
-            activeTabPath={editor.activeTabPath}
-            onSelectTab={editor.selectTab}
-            onCloseTab={editor.closeTab}
-            onFileContentChange={editor.handleFileContentChange}
-            activeFileContent={editor.activeFileContent}
-            activeFileMode={editor.activeFileMode}
-            activeFileReadOnly={editor.activeFileReadOnly}
-            autoRefresh={editor.autoRefresh}
-            setAutoRefresh={editor.setAutoRefresh}
-            onApply={editor.handleApply}
-            onResetActive={editor.resetActiveFile}
-            onSaveActiveFile={editor.handleSaveActiveFile}
-            error={error}
-          />
+          // Same container class as the real panel, so the layout holds while the chunk loads.
+          <Suspense fallback={<aside className="right-panel flex-panel" aria-busy="true" />}>
+            <CodeEditorPanel
+              openFiles={editor.openFiles}
+              activeTabPath={editor.activeTabPath}
+              onSelectTab={editor.selectTab}
+              onCloseTab={editor.closeTab}
+              onFileContentChange={editor.handleFileContentChange}
+              activeFileContent={editor.activeFileContent}
+              activeFileMode={editor.activeFileMode}
+              activeFileReadOnly={editor.activeFileReadOnly}
+              autoRefresh={editor.autoRefresh}
+              setAutoRefresh={editor.setAutoRefresh}
+              onApply={editor.handleApply}
+              onResetActive={editor.resetActiveFile}
+              onSaveActiveFile={editor.handleSaveActiveFile}
+              error={error}
+            />
+          </Suspense>
         )}
       </div>
 
       <CommandPalette
         isOpen={isCommandPaletteOpen}
-        onClose={() => setIsCommandPaletteOpen(false)}
+        onClose={appCallbacks.closeCommandPalette}
         actions={commandPaletteActions}
       />
       <ShortcutsModal
         isOpen={isShortcutsOpen}
-        onClose={() => setIsShortcutsOpen(false)}
+        onClose={appCallbacks.closeShortcuts}
       />
     </div>
   )

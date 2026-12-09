@@ -44,19 +44,36 @@ describe('getSceneFeatures', () => {
 })
 
 describe('splat renderer options', () => {
-  test('instanced splats enable sort and reduction, and offer only implemented debug views', () => {
+  test('instanced splats enable reduction, and offer only implemented debug views', () => {
     const f = getSceneFeatures({ sceneKind: 'splat', backend: 'webgpu', splatRenderMode: 'instanced' })
-    expect(f.splatOptions).toEqual({ sort: true, reduction: true })
+    expect(f.splatOptions).toEqual({ reduction: true })
     expect(f.splatDebugModes).toEqual(['off', 'points', 'normals'])
-    expect(splatOptionDisabledReason(f, 'sort')).toBeNull()
+    expect(splatOptionDisabledReason(f, 'reduction')).toBeNull()
   })
 
-  test('tile splats disable sort/reduction and swap in the tile debug views', () => {
+  test('tile splats disable reduction and swap in the tile debug views', () => {
     const f = getSceneFeatures({ sceneKind: 'splat', backend: 'webgpu', splatRenderMode: 'tile' })
     expect(f.showSplatControls).toBe(true)
-    expect(f.splatOptions).toEqual({ sort: false, reduction: false })
+    expect(f.splatOptions).toEqual({ reduction: false })
     expect(f.splatDebugModes).toEqual(['off', 'tile-density', 'normals'])
     expect(splatOptionDisabledReason(f, 'reduction')).toMatch(/Tile renderer/)
+  })
+
+  test('no scene kind offers a sort option: the splat sort is always radix', () => {
+    for (const sceneKind of ['primitive', 'splat', 'gltf', 'mesh']) {
+      for (const splatRenderMode of ['instanced', 'tile']) {
+        const f = getSceneFeatures({ sceneKind, backend: 'webgpu', splatRenderMode })
+        expect(f.splatOptions).not.toHaveProperty('sort')
+      }
+    }
+  })
+
+  test('splatOptionDisabledReason is null for unknown options and missing features', () => {
+    const f = getSceneFeatures({ sceneKind: 'splat', backend: 'webgpu', splatRenderMode: 'tile' })
+    expect(splatOptionDisabledReason(f, 'sort')).toBeNull()
+    expect(splatOptionDisabledReason(f, 'nonsense')).toBeNull()
+    expect(splatOptionDisabledReason(undefined, 'reduction')).toBeNull()
+    expect(splatOptionDisabledReason({}, 'reduction')).toBeNull()
   })
 
   test('points-sorted is not offered — no renderer implements it', () => {
@@ -75,7 +92,7 @@ describe('splat renderer options', () => {
 
   test('non-splat scenes offer no splat debug views', () => {
     const f = getSceneFeatures({ sceneKind: 'gltf', backend: 'webgpu', splatRenderMode: 'tile' })
-    expect(f.splatOptions).toEqual({ sort: true, reduction: true })
+    expect(f.splatOptions).toEqual({ reduction: true })
     expect(f.splatDebugModes).toEqual([])
   })
 })
@@ -167,5 +184,43 @@ describe('light gizmo gating', () => {
     ]) {
       expect(lightGizmoVisible({ features, relightEnabled: true })).toBe(false)
     }
+  })
+})
+
+describe('sampleCap gating', () => {
+  const MODES = ['raster', 'raytrace-cpu', 'raytrace-gpu', 'hybrid-shadows']
+
+  test.each(['primitive', 'cornell', 'sample', 'gltf', 'mesh', 'splat'])('%s offers the sample cap only while path tracing', (sceneKind) => {
+    for (const renderMode of MODES) {
+      const expected = renderMode === 'raytrace-cpu' || renderMode === 'raytrace-gpu'
+      expect(getSceneFeatures({ sceneKind, backend: 'webgpu', renderMode }).sampleCap).toBe(expected)
+    }
+  })
+
+  test('CPU path tracing on WebGL still offers the cap', () => {
+    expect(getSceneFeatures({ sceneKind: 'primitive', backend: 'webgl', renderMode: 'raytrace-cpu' }).sampleCap).toBe(true)
+  })
+
+  test('raster and default never offer the cap', () => {
+    expect(getSceneFeatures({ sceneKind: 'primitive', backend: 'webgpu' }).sampleCap).toBe(false)
+    expect(getSceneFeatures({ sceneKind: 'splat', backend: 'webgpu', splatRenderMode: 'tile' }).sampleCap).toBe(false)
+  })
+})
+
+describe('returned feature arrays are immutable', () => {
+  test('module-level and per-call arrays are frozen', () => {
+    const f = getSceneFeatures({ sceneKind: 'primitive', backend: 'webgpu', hasRayScene: true, hasHybridScene: true })
+    for (const list of [f.renderModes, f.backends, f.gpuPreferences, f.postEffects, f.splatDebugModes]) {
+      expect(Object.isFrozen(list)).toBe(true)
+    }
+    const userAsset = getSceneFeatures({ sceneKind: 'gltf', backend: 'webgpu', hasRayScene: true, hasHybridScene: true })
+    expect(Object.isFrozen(userAsset.renderModes)).toBe(true)
+    expect(Object.isFrozen(getSceneFeatures({ sceneKind: 'mesh', backend: 'webgpu' }).backends)).toBe(true)
+  })
+
+  test('a caller that mutates a returned list throws instead of corrupting later calls', () => {
+    const first = getSceneFeatures({ sceneKind: 'primitive', backend: 'webgpu' })
+    expect(() => first.renderModes.push('nope')).toThrow(TypeError)
+    expect(getSceneFeatures({ sceneKind: 'primitive', backend: 'webgpu' }).renderModes).toEqual(['raster', 'raytrace-cpu', 'raytrace-gpu', 'hybrid-shadows'])
   })
 })

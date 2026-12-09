@@ -21,8 +21,6 @@ export function buildPaletteActions(h) {
     { id: 'backend-gl', label: 'Switch Renderer to WebGL', category: 'Engine', backend: 'webgl', run: () => h.setBackend('webgl') },
     { id: 'gpu-high-performance', gpuPreference: 'high-performance', label: 'GPU: Prefer Discrete GPU (High Performance)', category: 'Engine', run: () => h.changePowerPreference('high-performance') },
     { id: 'gpu-low-power', gpuPreference: 'low-power', label: 'GPU: Prefer Integrated GPU (Low Power)', category: 'Engine', run: () => h.changePowerPreference('low-power') },
-    { id: 'splat-sort-bitonic', splatOption: 'sort', label: 'Splat Sort: GPU Bitonic', category: 'Splatting', run: () => h.setSplatSort('bitonic') },
-    { id: 'splat-sort-radix', splatOption: 'sort', label: 'Splat Sort: GPU Radix', category: 'Splatting', run: () => h.setSplatSort('radix') },
     { id: 'splat-reduct-none', splatOption: 'reduction', label: 'Splat Culling: None', category: 'Splatting', run: () => h.setSplatReduction('none') },
     { id: 'splat-reduct-culled', splatOption: 'reduction', label: 'Splat Culling: Frustum / Grid Culled', category: 'Splatting', run: () => h.setSplatReduction('culled') },
     { id: 'splat-render-instanced', label: 'Splat Renderer: Instanced Quads', category: 'Splatting', run: () => h.setSplatRenderMode('instanced') },

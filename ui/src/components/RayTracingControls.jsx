@@ -1,6 +1,9 @@
 import React from 'react'
 import { RAY_SETTING_OPTIONS } from '../ray-control-state.js'
-import { ChoiceRow } from './FormControls.jsx'
+import { isProgressiveRenderMode } from '../scene-features.js'
+import { capToSlider, sliderToCap, SAMPLE_CAP_SLIDER_MIN, SAMPLE_CAP_SLIDER_MAX } from '../lib/sampleCapSlider.js'
+import { formatSampleCount, formatSppProgress, isSppDone } from '../lib/sppProgress.js'
+import { ChoiceRow, SliderRow } from './FormControls.jsx'
 import { LightControls } from './LightControls.jsx'
 
 const MODES = [
@@ -27,6 +30,8 @@ export function RayTracingControls({
   capabilities,
   paused,
   spp,
+  sppCap,
+  showSampleCap,
   raySettings,
   hybridLight,
   onSelectMode,
@@ -35,7 +40,7 @@ export function RayTracingControls({
   onChangeRaySettings,
   onChangeHybridLight,
 }) {
-  const progressive = renderMode === 'raytrace-cpu' || renderMode === 'raytrace-gpu'
+  const progressive = isProgressiveRenderMode(renderMode)
   const rayMode = renderMode !== 'raster'
 
   return (
@@ -75,8 +80,22 @@ export function RayTracingControls({
               <div className="menu-label ray-menu-label">Progressive Path Tracing</div>
               <div className="ray-control-row">
                 <span className="ray-control-label">Current SPP</span>
-                <output className="ray-readout">{spp}</output>
+                <output className="ray-readout">
+                  {formatSppProgress(spp, sppCap)}
+                  {isSppDone(spp, sppCap) && ' · done'}
+                </output>
               </div>
+              {showSampleCap && (
+                <SliderRow
+                  label="Max samples"
+                  min={SAMPLE_CAP_SLIDER_MIN}
+                  max={SAMPLE_CAP_SLIDER_MAX}
+                  step={1}
+                  value={capToSlider(raySettings.maxSamples)}
+                  format={(position) => formatSampleCount(sliderToCap(position))}
+                  onChange={(position) => onChangeRaySettings({ maxSamples: sliderToCap(position) })}
+                />
+              )}
               <ChoiceRow
                 label="Max bounces"
                 value={raySettings.maxBounces}

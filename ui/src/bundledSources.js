@@ -23,10 +23,10 @@ import hybridCompositeWgsl from '@assets/shaders/hybrid-composite.wgsl?raw'
 import hybridShadowWgsl from '@assets/shaders/hybrid-shadow.wgsl?raw'
 import defaultScript from '@scripts/scene-script.js?raw'
 
-export const shaderFiles = import.meta.glob('../../assets/shaders/**/*.{vert,frag,glsl,wgsl}', { query: '?raw', import: 'default' })
-export const engineFiles = import.meta.glob('../../scripts/engine/**/*.js', { query: '?raw', import: 'default' })
+export const shaderFiles = Object.freeze(import.meta.glob('../../assets/shaders/**/*.{vert,frag,glsl,wgsl}', { query: '?raw', import: 'default' }))
+export const engineFiles = Object.freeze(import.meta.glob('../../scripts/engine/**/*.js', { query: '?raw', import: 'default' }))
 const sceneFilesAll = import.meta.glob('../../scripts/**/*.js', { query: '?raw', import: 'default' })
-export const sceneFiles = Object.fromEntries(Object.entries(sceneFilesAll).filter(([path]) => !path.includes('/engine/')))
+export const sceneFiles = Object.freeze(Object.fromEntries(Object.entries(sceneFilesAll).filter(([path]) => !path.includes('/engine/'))))
 
 export const defaultVertPath = Object.keys(shaderFiles).find((p) => p.endsWith('default.vert'))
 export const defaultFragPath = Object.keys(shaderFiles).find((p) => p.endsWith('default.frag'))
@@ -34,22 +34,22 @@ export const defaultWgslPath = Object.keys(shaderFiles).find((p) => p.endsWith('
 export const sceneScriptPath = Object.keys(sceneFiles).find((p) => p.endsWith('scene-script.js'))
 
 /** Bundled contents of the four files the editor can reset to defaults. */
-export const editableDefaults = (() => {
+export const editableDefaults = Object.freeze((() => {
   const defaults = {}
   if (sceneScriptPath) defaults[sceneScriptPath] = defaultScript
   if (defaultVertPath) defaults[defaultVertPath] = defaultVert
   if (defaultFragPath) defaults[defaultFragPath] = defaultFrag
   if (defaultWgslPath) defaults[defaultWgslPath] = defaultWgsl
   return defaults
-})()
+})())
 
 /** Path -> lazy loader (or string) for every file the explorer can show. */
-export const fileContentMap = {
+export const fileContentMap = Object.freeze({
   ...shaderFiles,
   ...engineFiles,
   ...sceneFilesAll,
   ...editableDefaults,
-}
+})
 
 export function initialOpenFiles() {
   return [

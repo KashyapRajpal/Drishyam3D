@@ -7,6 +7,7 @@ import {
 } from '@engine/scene-ops.js'
 import { sceneKindFromAsset } from '../scene-features.js'
 import { pickFilesViaInput } from '../lib/fileAccess.js'
+import { useStableFunctions } from './useStableFunctions.js'
 
 /**
  * Scene/asset loaders and reset. Ray/splat/scene state is passed in as objects
@@ -181,7 +182,9 @@ export function useAssetActions({
     }
   }, [engineReady])
 
-  return {
+  // Stable identities: consumers (command palette, memoised props) keep their
+  // memo across renders, while each call still runs the latest handler.
+  return useStableFunctions({
     deferToWebGPU,
     handleLoadSample,
     handleLoadSampleWithHybridShadows,
@@ -189,5 +192,5 @@ export function useAssetActions({
     handleLoadGpuCornellBox,
     handleLoadAssetFolder,
     handleResetScene,
-  }
+  })
 }

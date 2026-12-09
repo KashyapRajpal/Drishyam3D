@@ -1,4 +1,11 @@
-import { roleForLocalFile, editorModeForPath, isReadOnlyPath, applyFileToEngine } from '../ui/src/lib/editorFiles.js'
+import {
+  roleForLocalFile,
+  editorModeForPath,
+  isReadOnlyPath,
+  applyFileToEngine,
+  resolveApplyTarget,
+  markFileDirty,
+} from '../ui/src/lib/editorFiles.js'
 
 const paths = { defaultVertPath: 'v.vert', defaultFragPath: 'f.frag', sceneScriptPath: 'scene-script.js' }
 const contents = { 'v.vert': 'VERT', 'f.frag': 'FRAG', 'a.wgsl': 'WGSL', 'scene-script.js': 'JS' }
@@ -19,6 +26,35 @@ describe('editor path helpers', () => {
     expect(editorModeForPath('a.wgsl')).toBe('javascript')
     expect(isReadOnlyPath('scripts/engine/x.js')).toBe(true)
     expect(isReadOnlyPath('scripts/scene-script.js')).toBe(false)
+  })
+})
+
+describe('resolveApplyTarget', () => {
+  test('a string path wins; anything else falls back to the active tab', () => {
+    expect(resolveApplyTarget('a.wgsl', 'b.frag')).toBe('a.wgsl')
+    expect(resolveApplyTarget(undefined, 'b.frag')).toBe('b.frag')
+    // A click event handed straight to the handler (the Apply button bug).
+    expect(resolveApplyTarget({ type: 'click', target: {} }, 'b.frag')).toBe('b.frag')
+    expect(resolveApplyTarget(null, 'b.frag')).toBe('b.frag')
+  })
+})
+
+describe('markFileDirty', () => {
+  const files = [
+    { path: 'a.js', isDirty: false },
+    { path: 'b.js', isDirty: true },
+  ]
+
+  test('marks a clean file and leaves the others untouched', () => {
+    const next = markFileDirty(files, 'a.js')
+    expect(next).not.toBe(files)
+    expect(next[0]).toEqual({ path: 'a.js', isDirty: true })
+    expect(next[1]).toBe(files[1])
+  })
+
+  test('returns the same array when the file is already dirty or unknown', () => {
+    expect(markFileDirty(files, 'b.js')).toBe(files)
+    expect(markFileDirty(files, 'missing.js')).toBe(files)
   })
 })
 

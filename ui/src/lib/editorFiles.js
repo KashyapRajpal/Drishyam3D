@@ -19,6 +19,17 @@ export function isReadOnlyPath(path) {
   return path.includes('/engine/')
 }
 
+/** Apply target: the caller's path when it is a string (an event object is not), else the active tab. */
+export function resolveApplyTarget(targetArg, activeTabPath) {
+  return typeof targetArg === 'string' ? targetArg : activeTabPath
+}
+
+/** Marks a file dirty. Returns `files` itself when nothing changes, so typing does not re-render the tabs. */
+export function markFileDirty(files, path) {
+  if (!files.some((f) => f.path === path && !f.isDirty)) return files
+  return files.map((f) => (f.path === path ? { ...f, isDirty: true } : f))
+}
+
 /**
  * Pushes one edited file into the running engine.
  * Returns undefined when the file type has no engine hook (nothing to report),

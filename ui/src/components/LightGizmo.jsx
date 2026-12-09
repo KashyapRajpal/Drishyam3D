@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useId, useRef, useState } from 'react'
 import { boundsFrame } from '@engine/scene-ops.js'
 import { beginGizmoDrag, buildGizmoLayout, createGizmoView, pointInView, updateGizmoDrag } from '@engine/light-gizmo-math.js'
 import { rgbToHex } from '../lib/colorHex.js'
+import { layoutsEqual } from '../lib/layoutEqual.js'
 
 /**
  * Viewport gizmo for one light (light-model.js shape): a bulb (point) or a sun
@@ -23,10 +24,6 @@ import { rgbToHex } from '../lib/colorHex.js'
 const AXIS_COLORS = Object.freeze({ x: '#ff5a5a', y: '#5bd46b', z: '#5a9bff' })
 const AXIS_LABELS = Object.freeze({ x: 'X', y: 'Y', z: 'Z' })
 const OUTLINE = 'rgba(8, 12, 20, 0.85)'
-
-const layoutKey = (layout) => (layout.visible
-  ? JSON.stringify(layout, (_, v) => (typeof v === 'number' ? Math.round(v * 10) / 10 : v))
-  : 'hidden')
 
 function Arrow({ from, to, color, className = '', headSize = 9, dashed = false }) {
   const dx = to.x - from.x
@@ -51,10 +48,10 @@ function Arrow({ from, to, color, className = '', headSize = 9, dashed = false }
 }
 
 /** Light bulb with a soft glow: the point light. */
-function PointLightIcon({ color }) {
+function PointLightIcon({ color, glowId }) {
   return (
     <g className="light-gizmo-icon">
-      <circle r={22} fill="url(#light-gizmo-glow)" />
+      <circle r={22} fill={`url(#${glowId})`} />
       <path
         d="M -6 5 C -6 1 -10 -1 -10 -6 A 10 10 0 1 1 10 -6 C 10 -1 6 1 6 5 Z"
         fill={color} stroke={OUTLINE} strokeWidth={2.5} strokeLinejoin="round"
@@ -67,14 +64,14 @@ function PointLightIcon({ color }) {
 }
 
 /** Sun disc with eight rays: the directional light. */
-function SunIcon({ color }) {
+function SunIcon({ color, glowId }) {
   const rays = Array.from({ length: 8 }, (_, i) => {
     const a = (i * Math.PI) / 4
     return { x1: Math.cos(a) * 12, y1: Math.sin(a) * 12, x2: Math.cos(a) * 19, y2: Math.sin(a) * 19 }
   })
   return (
     <g className="light-gizmo-icon">
-      <circle r={24} fill="url(#light-gizmo-glow)" />
+      <circle r={24} fill={`url(#${glowId})`} />
       {rays.map((r, i) => <line key={`o${i}`} {...r} stroke={OUTLINE} strokeWidth={5.5} strokeLinecap="round" />)}
       {rays.map((r, i) => <line key={`i${i}`} {...r} stroke="#fde047" strokeWidth={3} strokeLinecap="round" />)}
       <circle r={9} fill={color} stroke={OUTLINE} strokeWidth={2.5} />
@@ -93,28 +90,56 @@ export function LightGizmo({ light, getViewState, onChange, axisPx, edgeInset })
   const [hovered, setHovered] = useState(null)
   const [active, setActive] = useState(null)
   const [cameraBusy, setCameraBusy] = useState(false)
+  // Unique per instance: a fixed id would make a second gizmo reference the first one's gradient.
+  const glowId = `light-gizmo-glow-${useId().replace(/\W/g, '')}`
 
   lightRef.current = light
 
-  // Follow the camera: rebuild the layout from the engine's latest frame.
+  // Follow the camera: rebuild the layout from the engine's latest frame. The loop
+  // pauses while the page is hidden, and a frame that was already processed is skipped.
   useEffect(() => {
     let raf = 0
-    let lastKey = ''
-    const tick = () => {
-      raf = requestAnimationFrame(tick)
+    let running = false
+    let lastFrame
+    let lastLight = null
+    let lastLayout = null
+    const update = () => {
       const state = getViewState?.()
+      const frame = state?.frame
+      const light = lightRef.current
+      if (frame !== undefined && frame === lastFrame && light === lastLight) return
+      lastFrame = frame
+      lastLight = light
       const view = createGizmoView(state)
       viewRef.current = view
       frameRef.current = boundsFrame(state?.bounds)
-      const next = view ? buildGizmoLayout(view, lightRef.current, frameRef.current, { axisPx, edgeInset }) : { visible: false }
-      const key = layoutKey(next)
-      if (key !== lastKey) {
-        lastKey = key
+      const next = view ? buildGizmoLayout(view, light, frameRef.current, { axisPx, edgeInset }) : { visible: false }
+      if (!layoutsEqual(next, lastLayout)) {
+        lastLayout = next
         setLayout(next)
       }
     }
-    tick()
-    return () => cancelAnimationFrame(raf)
+    const tick = () => {
+      raf = requestAnimationFrame(tick)
+      update()
+    }
+    const start = () => {
+      if (running || document.visibilityState === 'hidden') return
+      running = true
+      update()
+      raf = requestAnimationFrame(tick)
+    }
+    const stop = () => {
+      running = false
+      cancelAnimationFrame(raf)
+    }
+    const onVisibilityChange = () => (document.visibilityState === 'hidden' ? stop() : start())
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    start()
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      stop()
+    }
   }, [getViewState, axisPx, edgeInset])
 
   // A camera drag that started on the canvas must end there: while it lasts the
@@ -199,7 +224,7 @@ export function LightGizmo({ light, getViewState, onChange, axisPx, edgeInset })
       onLostPointerCapture={endDrag}
     >
       <defs>
-        <radialGradient id="light-gizmo-glow">
+        <radialGradient id={glowId}>
           <stop offset="0%" stopColor={iconColor} stopOpacity={0.75} />
           <stop offset="45%" stopColor={iconColor} stopOpacity={0.3} />
           <stop offset="100%" stopColor={iconColor} stopOpacity={0} />
@@ -213,7 +238,7 @@ export function LightGizmo({ light, getViewState, onChange, axisPx, edgeInset })
             fill="#fde047" stroke={OUTLINE} strokeWidth={2} strokeLinejoin="round"
           />
           <g transform="scale(0.7)">
-            {isPoint ? <PointLightIcon color={iconColor} /> : <SunIcon color={iconColor} />}
+            {isPoint ? <PointLightIcon color={iconColor} glowId={glowId} /> : <SunIcon color={iconColor} glowId={glowId} />}
           </g>
           {isPoint ? (
             <circle className="light-gizmo-handle" data-handle="bring" r={16} fill="transparent" onPointerDown={bringIntoView}>
@@ -261,7 +286,7 @@ export function LightGizmo({ light, getViewState, onChange, axisPx, edgeInset })
             </g>
           )}
           <g transform={`translate(${origin.x} ${origin.y})`}>
-            {isPoint ? <PointLightIcon color={iconColor} /> : <SunIcon color={iconColor} />}
+            {isPoint ? <PointLightIcon color={iconColor} glowId={glowId} /> : <SunIcon color={iconColor} glowId={glowId} />}
             <circle
               {...handleProps(isPoint ? 'free' : 'rotate', isPoint ? 'Drag to move the light' : 'Drag to rotate the light direction')}
               r={isPoint ? 13 : 16} fill="transparent"

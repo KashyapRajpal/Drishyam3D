@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { DEFAULT_SPLAT_RELIGHT, mergeSplatRelight } from '../../../scripts/engine/splat-relight.js'
-import { useEngineSetting } from './useEngineSetting.js'
+import { createFrameCoalescer } from '../lib/rafCoalesce.js'
 
 /** Approximate splat relight: state, resets, and engine sync (WebGPU engine only; ignored elsewhere). */
 export function useSplatRelight({ engineRef, engineReady, splatLoaded }) {
@@ -15,8 +15,16 @@ export function useSplatRelight({ engineRef, engineReady, splatLoaded }) {
   const resetRelightLights = () => setRelight((prev) => mergeSplatRelight(DEFAULT_SPLAT_RELIGHT, { enabled: prev.enabled }))
   const resetSplatRelight = () => setRelight(mergeSplatRelight())
 
+  // Slider drags change the relight state many times a frame; the engine gets the latest one per frame.
+  const pusher = useMemo(
+    () => createFrameCoalescer((next) => engineRef.current?.setSplatRelight?.(next)),
+    [engineRef],
+  )
   // splatLoaded re-pushes the state when a new splat scene replaces the previous one.
-  useEngineSetting(engineRef, engineReady, 'setSplatRelight', relight, [splatLoaded])
+  useEffect(() => {
+    if (engineReady) pusher.push(relight)
+  }, [engineReady, relight, splatLoaded, pusher])
+  useEffect(() => () => pusher.cancel(), [pusher])
 
   return { relight, updateRelight, setRelightEnabled, setRelightLightType, resetRelightLights, resetSplatRelight }
 }

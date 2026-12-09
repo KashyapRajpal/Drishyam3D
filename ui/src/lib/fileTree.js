@@ -2,6 +2,16 @@ export function normalizePath(p) {
   return p.replace(/^\.\.\/\.\.\//, '')
 }
 
+/** Shader files the active backend can load: WGSL for WebGPU, GLSL-style stages otherwise. */
+export function shaderFilesForBackend(files, backend) {
+  return Object.fromEntries(
+    Object.entries(files).filter(([path]) => {
+      if (backend === 'webgpu') return path.endsWith('.wgsl')
+      return path.endsWith('.vert') || path.endsWith('.frag') || path.endsWith('.glsl')
+    }),
+  )
+}
+
 export function buildTree(files, baseDir) {
   const root = { type: 'folder', name: baseDir, path: baseDir, children: [] }
 

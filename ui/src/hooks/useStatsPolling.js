@@ -1,8 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { statsEqual } from '../lib/statsEqual.js'
 
 /** Polls engine (or CPU ray coordinator) stats while something displays them. */
 export function useStatsPolling({ engineRef, rayCoordinatorRef, engineReady, showStats, renderMode, showTileDensity }) {
   const [stats, setStats] = useState(null)
+  // Last polled value, so an unchanged poll does not re-render the app.
+  const lastRef = useRef(null)
 
   useEffect(() => {
     const progressive = renderMode === 'raytrace-cpu' || renderMode === 'raytrace-gpu'
@@ -12,10 +15,18 @@ export function useStatsPolling({ engineRef, rayCoordinatorRef, engineReady, sho
     const timer = setInterval(() => {
       if (engine && typeof engine.getStats === 'function') {
         const currentStats = engine.getStats()
-        if (currentStats) setStats(currentStats)
+        if (currentStats && !statsEqual(lastRef.current, currentStats)) {
+          lastRef.current = currentStats
+          setStats(currentStats)
+        }
       }
     }, 200)
-    return () => clearInterval(timer)
+    return () => {
+      clearInterval(timer)
+      // Stats from the previous mode or engine must not linger.
+      lastRef.current = null
+      setStats(null)
+    }
   }, [showStats, engineReady, renderMode, showTileDensity])
 
   return stats

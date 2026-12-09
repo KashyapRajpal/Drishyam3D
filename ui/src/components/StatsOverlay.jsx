@@ -1,5 +1,6 @@
 import React from 'react'
 import { formatCount } from '../lib/formatCount.js'
+import { formatSppProgress, isSppDone } from '../lib/sppProgress.js'
 
 const ms = (value) => (value != null ? `${value.toFixed(2)}ms` : '—')
 
@@ -9,6 +10,8 @@ export function StatsOverlay({ stats, showStats }) {
   const isCpuRayTracing = stats.renderMode === 'raytrace-cpu'
   const isGpuRayTracing = stats.renderMode === 'raytrace-gpu'
   const isHybridRayTracing = stats.renderMode === 'hybrid-shadows'
+  const sppText = formatSppProgress(stats.spp, stats.sppCap)
+  const sppDone = isSppDone(stats.spp, stats.sppCap) ? ' · done' : ''
 
   return (
     <div className="stats-overlay-hud glass-hud">
@@ -23,12 +26,12 @@ export function StatsOverlay({ stats, showStats }) {
       <div className="stats-content">
         {isCpuRayTracing ? (
           <>
-            <div>CPU Path Tracing · {stats.spp || 0} spp</div>
+            <div>CPU Path Tracing · {sppText} spp{sppDone}</div>
             <div>{formatCount(stats.raysPerSecond || 0)} rays/s · {(stats.frameMs || 0).toFixed(1)}ms pass</div>
           </>
         ) : isGpuRayTracing ? (
           <>
-            <div>GPU Path Tracing · {stats.spp || 0} spp</div>
+            <div>GPU Path Tracing · {sppText} spp{sppDone}</div>
             <div>{stats.fps} FPS ({stats.frameMs}ms)</div>
           </>
         ) : isHybridRayTracing ? (
@@ -74,7 +77,7 @@ export function StatsOverlay({ stats, showStats }) {
               </>
             ) : (
               <>
-                <div className="stats-timing">Sort ({stats.sortMode}): {ms(stats.passMs?.sort)}</div>
+                <div className="stats-timing">Sort: {ms(stats.passMs?.sort)}</div>
                 <div className="stats-timing">Render: {ms(stats.passMs?.render)}</div>
               </>
             )}
