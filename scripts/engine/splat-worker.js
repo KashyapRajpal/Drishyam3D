@@ -22,12 +22,12 @@ import { createSplatPipeline, payloadTransferables } from './splat-pipeline.js';
 
 const pipeline = createSplatPipeline();
 
-self.onmessage = (event) => {
+self.onmessage = async (event) => {
     const { id, type, buffer, flipY } = event.data ?? {};
     try {
         let payload;
         if (type === 'load') {
-            payload = pipeline.load(buffer, flipY);
+            payload = await pipeline.loadAsync(buffer, flipY); // sniffs ply vs spz
         } else if (type === 'setFlip') {
             payload = pipeline.setFlip(flipY);
         } else {

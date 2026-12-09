@@ -61,6 +61,7 @@ export async function loadAssetFiles({ engine, files, flipY = true }) {
     const zipFile = list.find((f) => /\.zip$/i.test(f.name));
     const gltfFile = list.find((f) => /\.(gltf|glb)$/i.test(f.name));
     const plyFile = list.find((f) => /\.ply$/i.test(f.name));
+    const spzFile = list.find((f) => /\.spz$/i.test(f.name));
 
     if (zipFile) {
         const drawable = await importZipFile({ engine, file: zipFile });
@@ -88,7 +89,13 @@ export async function loadAssetFiles({ engine, files, flipY = true }) {
         return { kind: 'mesh', drawable };
     }
 
-    throw new Error('Unsupported file. Select a .gltf/.glb/.zip, or (on WebGPU) a .ply — plus a texture image if the mesh needs one.');
+    // Lowest precedence: a mesh .ply picked alongside a .spz keeps its old behaviour.
+    if (spzFile) {
+        const drawable = await loadSplatFile({ engine, file: spzFile, flipY });
+        return { kind: 'splat', drawable };
+    }
+
+    throw new Error('Unsupported file. Select a .gltf/.glb/.zip, or (on WebGPU) a .ply or .spz splat — plus a texture image if the mesh needs one.');
 }
 
 /**
@@ -107,6 +114,7 @@ export async function loadAssetFromDirectory({ engine, dirHandle, flipY = true }
     const paths = Array.from(dirMap.keys());
     const gltfPath = paths.find((p) => /\.gltf$/i.test(p));
     const plyPath = paths.find((p) => /\.ply$/i.test(p));
+    const spzPath = paths.find((p) => /\.spz$/i.test(p));
 
     if (gltfPath) {
         // Order the glTF first so parseGltfAsset picks it as the main file and
@@ -135,7 +143,14 @@ export async function loadAssetFromDirectory({ engine, dirHandle, flipY = true }
         return { kind: 'mesh', drawable };
     }
 
-    throw new Error('No .gltf or .ply found in the selected folder.');
+    // Precedence: .gltf > .ply > .spz (a folder holding both is assumed to be a
+    // mesh/splat export whose .ply is the primary asset).
+    if (spzPath) {
+        const drawable = await loadSplatFile({ engine, file: dirMap.get(spzPath), flipY });
+        return { kind: 'splat', drawable };
+    }
+
+    throw new Error('No .gltf, .ply or .spz found in the selected folder.');
 }
 
 /**
@@ -189,7 +204,11 @@ export async function resetScene({ engine, geometryFactory }) {
 
 export async function loadSplatFile({ engine, file, flipY = true }) {
     if (typeof engine.loadSplats !== 'function') {
-        throw new Error('Splat loading requires the WebGPU backend.');
+        throw new Error(
+            /\.spz$/i.test(file?.name ?? '')
+                ? '.spz splats require the WebGPU renderer.'
+                : 'Splat loading requires the WebGPU backend.',
+        );
     }
     const arrayBuffer = await file.arrayBuffer();
     const drawable = await engine.loadSplats(arrayBuffer, { flipY });

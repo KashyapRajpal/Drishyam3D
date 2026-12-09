@@ -67,13 +67,9 @@ export function createSplatLoaderClient() {
     function request(type, { buffer, flipY }) {
         ensureBackend();
         if (inline) {
-            // Same pipeline, run synchronously; keep the async contract.
-            try {
-                const payload = type === 'load' ? inline.load(buffer, flipY) : inline.setFlip(flipY);
-                return Promise.resolve(payload);
-            } catch (err) {
-                return Promise.reject(err);
-            }
+            // Same pipeline on this thread. loadAsync is async (spz decompression);
+            // wrapping in an async IIFE also turns sync throws into rejections.
+            return (async () => (type === 'load' ? inline.loadAsync(buffer, flipY) : inline.setFlip(flipY)))();
         }
         return new Promise((resolve, reject) => {
             const id = nextId++;

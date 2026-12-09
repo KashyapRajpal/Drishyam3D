@@ -15,6 +15,7 @@
 
 import { parsePly, mirrorYInPlace, normalizeInPlace } from './ply-loader.js';
 import { packSplats } from './splat-helpers.js';
+import { isSpz, loadSpzCloud } from './spz-loader.js';
 
 /**
  * ArrayBuffers in a payload that can be transferred (zero-copy) across a
@@ -34,6 +35,7 @@ export function payloadTransferables(payload) {
  * Creates a pipeline that owns one parsed splat cloud at a time.
  * @returns {{
  *   load: (arrayBuffer: ArrayBuffer, flipY: boolean) => object,
+ *   loadAsync: (arrayBuffer: ArrayBuffer, flipY: boolean) => Promise<object>,
  *   setFlip: (flipY: boolean) => object|null,
  * }}
  */
@@ -58,19 +60,32 @@ export function createSplatPipeline() {
         };
     }
 
+    // Shared tail once a cloud is parsed (RDF/3DGS convention for both formats,
+    // so flipY means the same thing for .ply and .spz).
+    function adopt(cloud, flipY) {
+        splatData = cloud;
+        flipped = false;
+        if (flipY) {
+            mirrorYInPlace(splatData);
+            flipped = true;
+        }
+        // After the flip, so the cloud is already in its final orientation
+        // and setFlip() then mirrors an origin-centered cloud about its own
+        // center — which is what the toggle means anyway.
+        normalizeInPlace(splatData);
+        return buildPayload();
+    }
+
     return {
+        // Synchronous .ply-only entry point.
         load(arrayBuffer, flipY) {
-            splatData = parsePly(arrayBuffer);
-            flipped = false;
-            if (flipY) {
-                mirrorYInPlace(splatData);
-                flipped = true;
-            }
-            // After the flip, so the cloud is already in its final orientation
-            // and setFlip() then mirrors an origin-centered cloud about its own
-            // center — which is what the toggle means anyway.
-            normalizeInPlace(splatData);
-            return buildPayload();
+            return adopt(parsePly(arrayBuffer), flipY);
+        },
+
+        // Format-sniffing entry point (async: .spz needs DecompressionStream).
+        async loadAsync(arrayBuffer, flipY) {
+            const cloud = isSpz(arrayBuffer) ? await loadSpzCloud(arrayBuffer) : parsePly(arrayBuffer);
+            return adopt(cloud, flipY);
         },
 
         // Returns null (no re-pack needed) when there is no cloud or the flip
