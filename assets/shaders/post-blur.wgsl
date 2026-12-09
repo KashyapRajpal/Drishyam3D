@@ -13,11 +13,17 @@
 // Must equal MAX_BLUR_RADIUS in scripts/engine/post/gaussian.js.
 const MAX_BLUR_RADIUS : i32 = 32;
 
+// One-sided kernel, 33 weights in 9 vec4 slots. Derived in JS (BLUR_DERIVED in
+// effect-catalog.js) as gaussianWeights(sigma, radius), normalised over the full
+// symmetric kernel; weight |i| = k is weights[k >> 2][k & 3].
+alias HalfKernel = array<vec4<f32>, 9>;
+
 struct Params {
     texel : vec4<f32>,   // (1/w, 1/h, passDirX, passDirY)
     clip : vec4<f32>,    // (near, far, width, height)
     radius : f32,
     sigma : f32,
+    weights : HalfKernel,  // derived block, starts at byte 48
 }
 
 @group(0) @binding(0) var<uniform> params : Params;
@@ -33,12 +39,12 @@ fn fs_main(@builtin(position) fragCoord : vec4<f32>) -> @location(0) vec4<f32> {
     }
     let dir = vec2<i32>(i32(params.texel.z), i32(params.texel.w));
     let maxCoord = vec2<i32>(i32(params.clip.z), i32(params.clip.w)) - vec2<i32>(1, 1);
-    let inv2s2 = 1.0 / (2.0 * params.sigma * params.sigma);
 
     var sum = vec4<f32>(0.0);
     var weightSum = 0.0;
     for (var i = -r; i <= r; i++) {
-        let w = exp(-f32(i * i) * inv2s2);
+        let k = abs(i);
+        let w = params.weights[k >> 2][k & 3];
         let c = clamp(coords + dir * i, vec2<i32>(0, 0), maxCoord);
         sum += textureLoad(srcTex, c, 0) * w;
         weightSum += w;

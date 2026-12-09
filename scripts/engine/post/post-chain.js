@@ -124,27 +124,28 @@ export class PostChain {
     }
 
     /**
-     * Uploads one pass's header + params unless the slot already holds exactly that
-     * upload. Returns the slot's uniform buffer.
+     * Uploads one pass's header + params (+ derived block) unless the slot already
+     * holds exactly that upload. Returns the slot's uniform buffer.
      */
     _uploadParams(slot, pass, { width, height, near, far }) {
-        const buffer = this._uniformBuffer(slot, effectUniformFloats(pass.effect.params) * 4);
+        const { params, derived } = pass.effect;
+        const floats = effectUniformFloats(params, derived?.floats);
+        const buffer = this._uniformBuffer(slot, floats * 4);
         const cached = this.slots[slot] ?? (this.slots[slot] = {});
         const unchanged = cached.pass === pass && cached.buffer === buffer
             && cached.width === width && cached.height === height
             && cached.near === near && cached.far === far;
         if (unchanged) return buffer;
 
-        const floats = effectUniformFloats(pass.effect.params);
         if (!cached.data || cached.data.length !== floats) cached.data = new Float32Array(floats);
-        packEffectParamsInto(cached.data, pass.effect.params, pass.entry.params, {
+        packEffectParamsInto(cached.data, params, pass.entry.params, {
             texelX: 1 / width,
             texelY: 1 / height,
             // Multi-pass effects alternate H, V, ...; single-pass ones ignore it.
             dirX: pass.index % 2 === 0 ? 1 : 0,
             dirY: pass.index % 2 === 0 ? 0 : 1,
             near, far, width, height,
-        });
+        }, derived);
         this.device.queue.writeBuffer(buffer, 0, cached.data);
         Object.assign(cached, { pass, buffer, width, height, near, far });
         return buffer;
@@ -170,9 +171,11 @@ export class PostChain {
 
     /**
      * Records every active pass. Returns false (recording nothing) if no pass is
-     * usable, so the caller can fall back to a direct copy.
+     * usable, so the caller can fall back to a direct copy. With a `gpuTimer`, each
+     * pass is timed as `post-<effectId>`; spans past the timer's budget are null and
+     * that pass stays untimed.
      */
-    record(encoder, { sourceView, depthView = null, targetView, width, height, near, far }) {
+    record(encoder, { sourceView, depthView = null, targetView, width, height, near, far, gpuTimer = null }) {
         if (this.destroyed) return false;
         const passes = this._usablePlan(!!depthView);
         if (!passes.length) return false;
@@ -190,8 +193,10 @@ export class PostChain {
                 depth: p.effect.requiresDepth ? depthView : null,
             });
 
+            const ts = gpuTimer?.span(`post-${p.effect.id}`);
             const pass = encoder.beginRenderPass({
                 colorAttachments: [{ view: output, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } }],
+                ...(ts ? { timestampWrites: ts } : {}),
             });
             pass.setPipeline(this.pipelines.get(p.effect.id));
             pass.setBindGroup(0, bindGroup);

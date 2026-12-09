@@ -295,6 +295,7 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
                 height,
                 near: zNear,
                 far: zFar,
+                gpuTimer,
             });
         }
 

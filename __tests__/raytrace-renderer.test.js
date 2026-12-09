@@ -153,6 +153,45 @@ describe('RayTraceRenderer', () => {
     );
   });
 
+  test('times the trace and display passes through the frame GPU timer when present', () => {
+    const device = mockDevice();
+    const renderer = new RayTraceRenderer(device, 'bgra8unorm');
+    const drawable = rayDrawable();
+    renderer.setShader(shaderSource);
+    renderer.prepare(drawable);
+    const recorded = frame(4, 4);
+    recorded.frame.device = device;
+    const spans = [];
+    recorded.frame.gpuTimer = {
+      span: jest.fn((name) => {
+        spans.push(name);
+        return { querySet: 'trace-queries', beginningOfPassWriteIndex: spans.length * 2 - 2, endOfPassWriteIndex: spans.length * 2 - 1 };
+      }),
+    };
+    renderer.record(recorded.frame, drawable);
+    expect(spans).toEqual(['trace', 'display']);
+    expect(recorded.encoder.beginComputePass.mock.calls[0][0]).toMatchObject({
+      timestampWrites: { querySet: 'trace-queries', beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 },
+    });
+    expect(recorded.encoder.beginRenderPass.mock.calls[0][0]).toMatchObject({
+      timestampWrites: { querySet: 'trace-queries', beginningOfPassWriteIndex: 2, endOfPassWriteIndex: 3 },
+    });
+  });
+
+  test('omits timestampWrites when the frame has no GPU timer or the timer returns no span', () => {
+    const device = mockDevice();
+    const renderer = new RayTraceRenderer(device, 'bgra8unorm');
+    const drawable = rayDrawable();
+    renderer.setShader(shaderSource);
+    renderer.prepare(drawable);
+    const recorded = frame(4, 4);
+    recorded.frame.device = device;
+    recorded.frame.gpuTimer = { span: jest.fn(() => null) };
+    renderer.record(recorded.frame, drawable);
+    expect(recorded.encoder.beginComputePass.mock.calls[0][0]).not.toHaveProperty('timestampWrites');
+    expect(recorded.encoder.beginRenderPass.mock.calls[0][0]).not.toHaveProperty('timestampWrites');
+  });
+
   test('accumulates samples-per-frame and resets for every explicit revision field', () => {
     const device = mockDevice();
     const renderer = new RayTraceRenderer(device, 'bgra8unorm');
@@ -452,5 +491,32 @@ describe('RayTraceRenderer', () => {
     expect(shaderSource).not.toContain('rgba16float');
     expect(shaderSource).not.toMatch(/average != average|throughput != throughput/);
     expect(shaderSource).toContain('fn isNonFinite(value : f32)');
+  });
+
+  test('tallies rays per invocation and issues one global rayCount atomic per workgroup', () => {
+    const intersectScene = shaderSource.slice(
+      shaderSource.indexOf('fn intersectScene('),
+      shaderSource.indexOf('fn estimateDirect('),
+    );
+    const kernel = shaderSource.slice(
+      shaderSource.indexOf('fn cs_raytrace('),
+      shaderSource.indexOf('// === RAYTRACE DISPLAY SHADER ==='),
+    );
+    expect(intersectScene).not.toContain('diagnostics.rayCount');
+    expect(intersectScene).toContain('privateRayCount += 1u;');
+    expect(shaderSource).toContain('var<private> privateRayCount : u32;');
+    expect(shaderSource).toContain('var<workgroup> workgroupRayCount : atomic<u32>;');
+    expect(kernel).toContain('atomicAdd(&workgroupRayCount, privateRayCount);');
+    expect(kernel.match(/atomicAdd\(&diagnostics\.rayCount/g)).toHaveLength(1);
+    expect(kernel.match(/workgroupBarrier\(\)/g)).toHaveLength(2);
+    expect(kernel).not.toMatch(/\breturn;/);
+    const firstBarrier = kernel.indexOf('workgroupBarrier()');
+    const inBoundsGuard = kernel.indexOf('if (pixel.x < frame.dimensions.x');
+    const flushAdd = kernel.indexOf('atomicAdd(&workgroupRayCount, privateRayCount);');
+    const flushBarrier = kernel.lastIndexOf('workgroupBarrier()');
+    expect(firstBarrier).toBeLessThan(inBoundsGuard);
+    expect(inBoundsGuard).toBeLessThan(flushAdd);
+    expect(flushAdd).toBeLessThan(flushBarrier);
+    expect(flushBarrier).toBeLessThan(kernel.indexOf('atomicAdd(&diagnostics.rayCount'));
   });
 });

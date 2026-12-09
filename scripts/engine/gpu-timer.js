@@ -28,6 +28,19 @@
  * order can never have its timings attributed to the previous frame's names.
  */
 
+/** Timestamps are unsigned; an end before its begin is a dropped pair. */
+function validSpan(ticks, i) {
+    return ticks[i * 2 + 1] >= ticks[i * 2];
+}
+
+/** True when a span before `i` in this slot has the same name and valid timestamps. */
+function hasEarlierValidSpan(names, ticks, i) {
+    for (let j = 0; j < i; j++) {
+        if (names[j] === names[i] && validSpan(ticks, j)) return true;
+    }
+    return false;
+}
+
 /** Readback buffers in flight. Enough to cover a map that takes a few frames. */
 const SLOT_COUNT = 3;
 
@@ -151,10 +164,15 @@ export class GpuTimer {
             // copies out plain numbers, so it finishes before unmap.
             const ticks = new BigUint64Array(slot.buffer.getMappedRange());
             const at = this._now();
+            // A name used by several passes in one frame (e.g. a two-pass blur)
+            // reports their sum: its first valid span in this slot sets the
+            // sample, later ones add to it.
             for (let i = 0; i < slot.names.length; i++) {
-                const begin = ticks[i * 2];
-                const end = ticks[i * 2 + 1];
-                if (end >= begin) this._setSample(slot.names[i], Number(end - begin) / 1e6, at);
+                if (!validSpan(ticks, i)) continue;
+                const name = slot.names[i];
+                const ms = Number(ticks[i * 2 + 1] - ticks[i * 2]) / 1e6;
+                if (hasEarlierValidSpan(slot.names, ticks, i)) this._samples[name].ms += ms;
+                else this._setSample(name, ms, at);
             }
             slot.buffer.unmap();
         }).catch(() => {

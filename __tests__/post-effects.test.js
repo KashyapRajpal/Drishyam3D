@@ -11,8 +11,10 @@ import {
   parseWgslParamsStruct,
 } from '../scripts/engine/post/effect-pragmas.js';
 import {
+  BLUR_WEIGHT_FLOATS,
   MAX_BLUR_RADIUS,
   circleOfConfusion,
+  gaussianHalfWeightsInto,
   gaussianWeights,
   linearizeDepth,
 } from '../scripts/engine/post/gaussian.js';
@@ -117,6 +119,21 @@ describe('gaussianWeights', () => {
   });
 });
 
+describe('gaussianHalfWeightsInto', () => {
+  test('writes the one-sided half and zeroes the rest of the block', () => {
+    const out = new Float32Array(BLUR_WEIGHT_FLOATS).fill(9);
+    expect(gaussianHalfWeightsInto(out, 2, 4)).toBe(out);
+    expect(Array.from(out.slice(0, 5))).toEqual(gaussianWeights(2, 4).slice(4).map(Math.fround));
+    expect(out.slice(5).every((v) => v === 0)).toBe(true);
+  });
+  test('the identity kernel writes [1, 0, ...]', () => {
+    const out = new Float32Array(BLUR_WEIGHT_FLOATS).fill(9);
+    gaussianHalfWeightsInto(out, 0, 4);
+    expect(out[0]).toBe(1);
+    expect(out.slice(1).every((v) => v === 0)).toBe(true);
+  });
+});
+
 describe('depth and circle of confusion', () => {
   const near = 0.1, far = 100;
   // Reproduces what the GPU stores: matrix.js clip z / w, passed through unchanged.
@@ -145,18 +162,24 @@ describe('depth and circle of confusion', () => {
 describe('shipped effect shaders', () => {
   const sources = { postBlurWgsl: blur, postDofWgsl: dof };
 
+  // Fields after the authored params that come from a derived block (effect-catalog.js `derived`).
+  const DERIVED_FIELDS = { blur: ['weights'], dof: [] };
+
   test.each(SHIPPED_EFFECTS.map((e) => [e.id, sources[e.source]]))('%s: struct Params matches the pragma order', (id, src) => {
     const fields = parseWgslParamsStruct(src).map((f) => f.name);
     const { params } = parseEffectPragmas(src);
-    expect(fields).toEqual([...EFFECT_HEADER_FIELDS, ...params.map((p) => p.name)]);
+    expect(fields).toEqual([...EFFECT_HEADER_FIELDS, ...params.map((p) => p.name), ...DERIVED_FIELDS[id]]);
   });
 
-  test('the WGSL header fields are vec4<f32> and params are f32', () => {
+  test('the WGSL header fields are vec4<f32>, params are f32, and the derived block is HalfKernel', () => {
     for (const src of Object.values(sources)) {
       const types = parseWgslParamsStruct(src).map((f) => f.type);
+      const count = parseEffectPragmas(src).params.length;
       expect(types.slice(0, EFFECT_HEADER_FIELDS.length).every((t) => t === 'vec4<f32>')).toBe(true);
-      expect(types.slice(EFFECT_HEADER_FIELDS.length).every((t) => t === 'f32')).toBe(true);
+      expect(types.slice(EFFECT_HEADER_FIELDS.length, EFFECT_HEADER_FIELDS.length + count).every((t) => t === 'f32')).toBe(true);
     }
+    expect(parseWgslParamsStruct(blur).at(-1)).toEqual({ name: 'weights', type: 'HalfKernel' });
+    expect(blur).toMatch(/alias\s+HalfKernel\s*=\s*array<vec4<f32>,\s*9>\s*;/);
   });
 
   test('MAX_BLUR_RADIUS is shared by JS and WGSL and bounds the radius param', () => {
@@ -213,7 +236,7 @@ describe('planPasses / PostChain', () => {
       createBuffer: jest.fn(({ size }) => ({ size, destroy: jest.fn() })),
       createBindGroup: jest.fn(({ entries }) => ({ entries })),
       createTexture: jest.fn(() => { const id = log.textures.length; const t = { createView: jest.fn(() => ({ t: id })), destroy: jest.fn() }; log.textures.push(t); return t; }),
-      queue: { writeBuffer: jest.fn((b, o, d) => log.writes.push(d)) },
+      queue: { writeBuffer: jest.fn((b, o, d) => log.writes.push(d.slice())) },
     };
     const encoder = { beginRenderPass: jest.fn((d) => { log.passes.push(d); return pass; }) };
     return { device, encoder, log, pass };
@@ -415,6 +438,132 @@ describe('planPasses / PostChain', () => {
     expect(chain.record(encoder, { ...frameArgs, targetView: 'swap' })).toBe(true);
     expect(log.passes).toHaveLength(2);
     expect(log.writes[0][EFFECT_HEADER_FLOATS]).toBe(5);
+  });
+
+  /** f32 kernel the old shader computed per tap: exp(-i*i * inv2s2), normalised by the tap sum. */
+  function shaderKernelF32(sigma, radius) {
+    const f = Math.fround;
+    const s = f(sigma);
+    const inv2s2 = f(1 / f(f(2 * s) * s));
+    const taps = [];
+    for (let i = -radius; i <= radius; i++) taps.push(f(Math.exp(f(f(-(i * i)) * inv2s2))));
+    let sum = 0;
+    for (const w of taps) sum = f(sum + w);
+    return taps.map((w) => f(w / sum));
+  }
+
+  test('the uploaded kernel is within 1 f32 ulp of the old per-tap f32 math, far below 8-bit', () => {
+    let maxDiff = 0;
+    let maxSumDiff = 0;
+    for (const sigma of [0.1, 0.3, 1, 2.5, 7.3, 16]) {
+      for (let radius = 1; radius <= MAX_BLUR_RADIUS; radius++) {
+        const js = gaussianWeights(sigma, radius).map(Math.fround);
+        const gpu = shaderKernelF32(sigma, radius);
+        let sumDiff = 0;
+        js.forEach((w, i) => {
+          maxDiff = Math.max(maxDiff, Math.abs(w - gpu[i]));
+          sumDiff += Math.abs(w - gpu[i]);
+        });
+        maxSumDiff = Math.max(maxSumDiff, sumDiff);
+      }
+    }
+    expect(maxDiff).toBeLessThanOrEqual(2 ** -23);
+    // Worst case over a full 0..255 swing across every tap is well under one code value.
+    expect(maxSumDiff * 255).toBeLessThan(0.5);
+  });
+
+  test('blur uploads the one-sided kernel from gaussianWeights after the params', () => {
+    const { device, encoder, log } = fakeDevice();
+    const chain = new PostChain(device, 'bgra8unorm');
+    chain.setCatalog(catalog);
+    chain.setStack([{ id: 'blur', enabled: true, params: { radius: 5, sigma: 2 } }]);
+    chain.record(encoder, { ...frameArgs, targetView: 'swap' });
+    const upload = log.writes[0];
+    // 8 header + 2 params, padded to 12, then the kernel: the WGSL `weights` field sits at byte 48.
+    expect(upload).toHaveLength(12 + BLUR_WEIGHT_FLOATS);
+    expect(device.createBuffer.mock.calls.at(-1)[0].size).toBe(upload.length * 4);
+    expect(upload[EFFECT_HEADER_FLOATS]).toBe(5);
+    expect(upload[EFFECT_HEADER_FLOATS + 1]).toBe(2);
+    expect(Array.from(upload.slice(12, 18))).toEqual(gaussianWeights(2, 5).slice(5).map(Math.fround));
+    expect(upload.slice(18).every((v) => v === 0)).toBe(true);
+  });
+
+  test('the full radius fills all 33 one-sided slots; identity kernels upload [1, 0, ...]', () => {
+    const { device, encoder, log } = fakeDevice();
+    const chain = new PostChain(device, 'bgra8unorm');
+    chain.setCatalog(catalog);
+    chain.setStack([{ id: 'blur', enabled: true, params: { radius: 32, sigma: 6 } }]);
+    chain.record(encoder, { ...frameArgs, targetView: 'swap' });
+    expect(Array.from(log.writes[0].slice(12, 12 + MAX_BLUR_RADIUS + 1))).toEqual(gaussianWeights(6, 32).slice(32).map(Math.fround));
+    chain.setStack([{ id: 'blur', enabled: true, params: { radius: 0, sigma: 6 } }]);
+    chain.record(encoder, { ...frameArgs, targetView: 'swap' });
+    expect(Array.from(log.writes.at(-1).slice(12))).toEqual([1, ...new Array(BLUR_WEIGHT_FLOATS - 1).fill(0)]);
+    chain.setStack([{ id: 'blur', enabled: true, params: { radius: 4, sigma: 0 } }]);
+    chain.record(encoder, { ...frameArgs, targetView: 'swap' });
+    expect(Array.from(log.writes.at(-1).slice(12))).toEqual([1, ...new Array(BLUR_WEIGHT_FLOATS - 1).fill(0)]);
+  });
+
+  test('the kernel is uploaded only when radius or sigma changes, not on an unchanged frame', () => {
+    const { device, encoder, log } = fakeDevice();
+    const chain = new PostChain(device, 'bgra8unorm');
+    chain.setCatalog(catalog);
+    const blurWith = (radius, sigma) => [{ id: 'blur', enabled: true, params: { radius, sigma } }];
+    chain.setStack(blurWith(5, 2));
+    chain.record(encoder, { ...frameArgs, targetView: 'swap' });
+    const warm = counts(device);
+    chain.record(encoder, { ...frameArgs, targetView: 'swap' });
+    expect(counts(device)).toEqual(warm);
+
+    chain.setStack(blurWith(9, 2));
+    chain.record(encoder, { ...frameArgs, targetView: 'swap' });
+    expect(counts(device)).toEqual({ ...warm, writes: warm.writes + 2 });
+    expect(Array.from(log.writes.at(-1).slice(12, 22))).toEqual(gaussianWeights(2, 9).slice(9).map(Math.fround));
+
+    chain.setStack(blurWith(9, 3));
+    chain.record(encoder, { ...frameArgs, targetView: 'swap' });
+    expect(Array.from(log.writes.at(-1).slice(12, 22))).toEqual(gaussianWeights(3, 9).slice(9).map(Math.fround));
+  });
+
+  test('dof keeps its header + params uniform (no derived block) and its bind groups', () => {
+    const { device, encoder, log } = fakeDevice();
+    const chain = new PostChain(device, 'bgra8unorm');
+    chain.setCatalog(catalog);
+    chain.setStack([{ id: 'dof', enabled: true, params: { focusDistance: 7 } }]);
+    chain.record(encoder, { ...frameArgs, depthView: 'd', targetView: 'swap' });
+    expect(catalog.find((e) => e.id === 'dof').derived).toBeNull();
+    expect(log.writes[0]).toHaveLength(12);
+    expect(log.writes[0][EFFECT_HEADER_FLOATS]).toBe(7);
+    expect(device.createBuffer.mock.calls.at(-1)[0].size).toBe(48);
+  });
+
+  test('gpuTimer: each pass gets a post-<effectId> span; spans past the budget leave that pass untimed', () => {
+    const { device, encoder, log } = fakeDevice();
+    const chain = new PostChain(device, 'bgra8unorm');
+    chain.setCatalog(catalog);
+    chain.setStack([{ id: 'blur', enabled: true, params: {} }, { id: 'dof', enabled: true, params: {} }]);
+    const granted = [];
+    const gpuTimer = {
+      span: jest.fn((name) => {
+        if (granted.length >= 2) return null;
+        const writes = { name };
+        granted.push(writes);
+        return writes;
+      }),
+    };
+    chain.record(encoder, { ...frameArgs, depthView: 'depth', targetView: 'swap', gpuTimer });
+    expect(gpuTimer.span.mock.calls.map(([name]) => name)).toEqual(['post-blur', 'post-blur', 'post-dof']);
+    expect(log.passes.map((p) => p.timestampWrites)).toEqual([granted[0], granted[1], undefined]);
+  });
+
+  test('without a gpuTimer no pass carries timestampWrites', () => {
+    const { device, encoder, log } = fakeDevice();
+    const chain = new PostChain(device, 'bgra8unorm');
+    chain.setCatalog(catalog);
+    chain.setStack(blurOnly());
+    chain.record(encoder, { ...frameArgs, targetView: 'swap' });
+    chain.record(encoder, { ...frameArgs, targetView: 'swap', gpuTimer: null });
+    expect(log.passes).toHaveLength(4);
+    expect(log.passes.every((p) => !('timestampWrites' in p))).toBe(true);
   });
 
   test('describeCatalog returns copies that cannot change the catalog the chain uses', () => {

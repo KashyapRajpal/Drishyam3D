@@ -90,6 +90,9 @@ that `requires depth` — with `layout: 'auto'` unused bindings must not be boun
   `radius` (px, max `MAX_BLUR_RADIUS` = 32, asserted equal in JS and WGSL) and
   `sigma`. `radius == 0` or `sigma == 0` is an *exact* copy (no weight arithmetic);
   the `fx-identity-front` visual case uses that to prove the offscreen path is lossless.
+  The one-sided kernel weights are computed in JS (`gaussianHalfWeightsInto`, built on
+  `gaussianWeights`) when `radius`/`sigma` change and uploaded after the params as a
+  `derived` uniform block (`array<vec4<f32>, 9>`), so the shader does no `exp` per tap.
 - **Depth of Field** (`post-dof.wgsl`) — single-pass gather of 32 golden-angle taps.
   `circleOfConfusion` is 0 inside `focusRange` of `focusDistance` and grows by
   `aperture` pixels per unit of defocus up to `maxRadius`. A tap only contributes

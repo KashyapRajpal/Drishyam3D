@@ -9,6 +9,13 @@
 export const MAX_BLUR_RADIUS = 32;
 
 /**
+ * Floats in the blur's uniform weight block: the one-sided kernel (w(|i|) for
+ * i = 0..MAX_BLUR_RADIUS) packed into vec4 slots, as post-blur.wgsl's
+ * `array<vec4<f32>, 9>`.
+ */
+export const BLUR_WEIGHT_FLOATS = Math.ceil((MAX_BLUR_RADIUS + 1) / 4) * 4;
+
+/**
  * Normalised symmetric 1-D Gaussian kernel of length 2*radius+1.
  * sigma <= 0 or radius <= 0 yields the identity kernel [1], which the shader
  * short-circuits into an exact texel copy.
@@ -24,6 +31,21 @@ export function gaussianWeights(sigma, radius) {
         sum += w;
     }
     return weights.map((w) => w / sum);
+}
+
+/**
+ * Writes the one-sided half of gaussianWeights into `out`: out[k] = w(|i| = k) for
+ * k = 0..radius, zero after. Symmetric kernels are read this way; the identity
+ * kernel [1] writes out[0] = 1.
+ * @param {Float32Array} out  at least BLUR_WEIGHT_FLOATS long
+ * @returns {Float32Array} `out`
+ */
+export function gaussianHalfWeightsInto(out, sigma, radius) {
+    const w = gaussianWeights(sigma, radius);
+    const half = (w.length - 1) / 2;
+    out.fill(0);
+    for (let k = 0; k <= half; k++) out[k] = w[half + k];
+    return out;
 }
 
 /**

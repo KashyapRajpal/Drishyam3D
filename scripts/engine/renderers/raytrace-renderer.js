@@ -296,7 +296,11 @@ export class RayTraceRenderer extends Renderer {
             });
             uploadGpuRayFrameUniforms(device, this.frameResources, uniforms);
             clearGpuRayDiagnostics(encoder, this.frameResources);
-            const compute = encoder.beginComputePass({ label: 'Ray tracing direct-light pass' });
+            const traceTs = frame.gpuTimer?.span('trace');
+            const compute = encoder.beginComputePass({
+                label: 'Ray tracing direct-light pass',
+                ...(traceTs ? { timestampWrites: traceTs } : {}),
+            });
             compute.setPipeline(this.tracePipeline);
             compute.setBindGroup(0, this.sceneBindGroup);
             compute.setBindGroup(1, this.accumulationBindGroups[pair.readIndex]);
@@ -316,8 +320,10 @@ export class RayTraceRenderer extends Renderer {
 
         this.displayUniforms[0] = this.settings.exposure;
         device.queue.writeBuffer(this.frameResources.displayUniformBuffer, 0, this.displayUniforms);
+        const displayTs = frame.gpuTimer?.span('display');
         const display = encoder.beginRenderPass({
             label: 'Ray tracing display pass',
+            ...(displayTs ? { timestampWrites: displayTs } : {}),
             colorAttachments: [{
                 view: targetView,
                 clearValue: { r: 0, g: 0, b: 0, a: 1 },

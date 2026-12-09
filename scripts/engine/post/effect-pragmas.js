@@ -24,7 +24,9 @@ export const PARAM_TYPES = Object.freeze(['float', 'int', 'bool']);
  * Fixed leading fields of every effect's `struct Params`, each a vec4<f32>.
  *   texel = (1/width, 1/height, passDirX, passDirY)
  *   clip  = (near, far, width, height)
- * Authored params follow as plain f32 fields.
+ * Authored params follow as plain f32 fields. A derived block (see `derived` in
+ * effect-catalog.js) follows them, starting on a 16-byte boundary, as one WGSL
+ * `array<vec4<f32>, N>` field.
  */
 export const EFFECT_HEADER_FIELDS = Object.freeze(['texel', 'clip']);
 export const EFFECT_HEADER_FLOATS = EFFECT_HEADER_FIELDS.length * 4;
@@ -117,9 +119,12 @@ export function coerceParamValue(param, value) {
     return Math.min(param.max, Math.max(param.min, v));
 }
 
-/** Padded float count of an effect's uniform block (header + params, a 16-byte multiple). */
-export function effectUniformFloats(params) {
-    return Math.ceil((EFFECT_HEADER_FLOATS + params.length) / 4) * 4;
+/**
+ * Padded float count of an effect's uniform block: header + params (a 16-byte
+ * multiple), then `derivedFloats` (a multiple of 4) for a derived block.
+ */
+export function effectUniformFloats(params, derivedFloats = 0) {
+    return Math.ceil((EFFECT_HEADER_FLOATS + params.length) / 4) * 4 + derivedFloats;
 }
 
 /**
@@ -131,9 +136,11 @@ export function effectUniformFloats(params) {
  * @param {Array} params  parsed params (pragma order)
  * @param {Object} values name -> value; missing names use the default
  * @param {{texelX?:number,texelY?:number,dirX?:number,dirY?:number,near?:number,far?:number,width?:number,height?:number}} [header]
+ * @param {{floats:number, fill:(block:Float32Array, named:Object)=>void}|null} [derived]
+ *        fills the block after the params from the coerced values, keyed by name
  * @returns {Float32Array} `out`
  */
-export function packEffectParamsInto(out, params, values = {}, header = {}) {
+export function packEffectParamsInto(out, params, values = {}, header = {}, derived = null) {
     out.fill(0);
     out[0] = header.texelX ?? 0;
     out[1] = header.texelY ?? 0;
@@ -143,9 +150,16 @@ export function packEffectParamsInto(out, params, values = {}, header = {}) {
     out[5] = header.far ?? 100;
     out[6] = header.width ?? 0;
     out[7] = header.height ?? 0;
+    const named = derived ? {} : null;
     params.forEach((param, i) => {
-        out[EFFECT_HEADER_FLOATS + i] = coerceParamValue(param, values?.[param.name] ?? param.default);
+        const value = coerceParamValue(param, values?.[param.name] ?? param.default);
+        out[EFFECT_HEADER_FLOATS + i] = value;
+        if (named) named[param.name] = value;
     });
+    if (derived) {
+        const start = effectUniformFloats(params);
+        derived.fill(out.subarray(start, start + derived.floats), named);
+    }
     return out;
 }
 
@@ -159,10 +173,12 @@ export function packEffectParamsInto(out, params, values = {}, header = {}) {
  * @param {Array} params  parsed params (pragma order)
  * @param {Object} values name -> value; missing names use the default
  * @param {{texelX?:number,texelY?:number,dirX?:number,dirY?:number,near?:number,far?:number,width?:number,height?:number}} [header]
+ * @param {{floats:number, fill:Function}|null} [derived] see packEffectParamsInto
  * @returns {Float32Array} length padded to a multiple of 4 floats (16 bytes)
  */
-export function packEffectParams(params, values = {}, header = {}) {
-    return packEffectParamsInto(new Float32Array(effectUniformFloats(params)), params, values, header);
+export function packEffectParams(params, values = {}, header = {}, derived = null) {
+    const floats = effectUniformFloats(params, derived?.floats);
+    return packEffectParamsInto(new Float32Array(floats), params, values, header, derived);
 }
 
 /** Reads `struct Params { ... }` fields ({ name, type }) in declaration order, or null. */

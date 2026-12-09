@@ -49,6 +49,7 @@ jest.mock('../scripts/engine/gpu-timer.js', () => ({
   GpuTimer: jest.fn(() => {
     const timer = {
       beginFrame: jest.fn(),
+      span: jest.fn(() => null),
       resolve: jest.fn(),
       readback: jest.fn(),
       getDurations: jest.fn(() => ({ trace: 1 })),
@@ -334,6 +335,8 @@ describe('WebGPU scene post-processing', () => {
     // Blur is two passes; the last one writes the swapchain view.
     expect(passes).toHaveLength(2);
     expect(passes.at(-1).colorAttachments[0].view).toEqual({ target: true });
+    // The scene hands its GPU timer to the post chain, one span request per pass.
+    expect(mockTimers.at(-1).span.mock.calls.map(([name]) => name)).toEqual(['post-blur', 'post-blur']);
   });
 
   test('the offscreen target view is created once and reused across frames', () => {
