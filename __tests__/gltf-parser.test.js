@@ -1,7 +1,52 @@
 import { assetToRasterPrimitives, assetToRayScene, parseGltfAsset, parseGltfForBackend } from '../scripts/engine/gltf-parser.js';
 import { GLB_BIN_CHUNK, GLB_JSON_CHUNK, GLB_MAGIC } from '../scripts/engine/gltf-container.js';
 import { transformPoint } from '../scripts/engine/matrix.js';
-import { validateRayScene } from '../scripts/engine/raytracing/core/ray-scene.js';
+import { prepareRayScene, validateRayScene } from '../scripts/engine/raytracing/core/ray-scene.js';
+
+// Counts builds of the prepared RayScene while delegating to the real implementation.
+jest.mock('../scripts/engine/raytracing/core/ray-scene.js', () => {
+  const actual = jest.requireActual('../scripts/engine/raytracing/core/ray-scene.js');
+  return { ...actual, prepareRayScene: jest.fn(actual.prepareRayScene) };
+});
+
+// Oracle: the eager ray-scene conversion as it was before the copy was deferred.
+function legacyAssetToRayScene(asset) {
+  const geometries = [];
+  const instances = [];
+  const geometryIndices = new Map();
+  for (const node of asset.nodes) {
+    if (!Number.isInteger(node.meshIndex) || node.meshIndex < 0) continue;
+    asset.meshes[node.meshIndex].primitives.forEach((primitive, primitiveIndex) => {
+      const key = `${node.meshIndex}:${primitiveIndex}`;
+      let geometryIndex = geometryIndices.get(key);
+      if (geometryIndex == null) {
+        geometryIndex = geometries.length;
+        geometryIndices.set(key, geometryIndex);
+        geometries.push({
+          id: geometryIndex,
+          revision: 0,
+          positions: primitive.positions,
+          normals: primitive.normals,
+          texCoords: primitive.texCoords,
+          indices: primitive.indices,
+        });
+      }
+      instances.push({
+        id: instances.length,
+        geometryIndex,
+        materialIndex: primitive.materialIndex,
+        worldMatrix: node.worldMatrix,
+      });
+    });
+  }
+  return jest.requireActual('../scripts/engine/raytracing/core/ray-scene.js').prepareRayScene({
+    geometries,
+    instances,
+    materials: asset.materials,
+    lights: [],
+    environment: { color: [0, 0, 0] },
+  });
+}
 
 function file(bytes) {
   return { arrayBuffer: jest.fn(async () => bytes instanceof ArrayBuffer ? bytes : bytes.buffer) };
@@ -403,5 +448,64 @@ describe('glTF parser/data split', () => {
 
   test('rejects an engine without a supported upload context after parsing', async () => {
     await expect(parseGltfForBackend({}, singleTriangleFiles())).rejects.toThrow(/Unsupported engine context/);
+  });
+});
+
+describe('deferred prepared RayScene', () => {
+  beforeEach(() => {
+    global.GPUBufferUsage = { VERTEX: 0x20, INDEX: 0x10, COPY_DST: 0x08 };
+    prepareRayScene.mockClear();
+  });
+
+  test('parsing computes bounds without building the prepared scene', async () => {
+    const asset = await parseGltfAsset(instancedSceneFiles());
+    expect(prepareRayScene).not.toHaveBeenCalled();
+    expect(asset.bounds.center[0]).toBeCloseTo(8.5);
+    expect(asset.bounds.radius).toBeGreaterThan(0);
+  });
+
+  test('the getter builds once, returns the same object on repeated reads, and matches the eager conversion', async () => {
+    const asset = await parseGltfAsset(instancedSceneFiles());
+    const first = asset.rayScene;
+    expect(prepareRayScene).toHaveBeenCalledTimes(1);
+    expect(asset.rayScene).toBe(first);
+    expect(assetToRayScene(asset)).toBe(first);
+    expect(prepareRayScene).toHaveBeenCalledTimes(1);
+    expect(first).toEqual(legacyAssetToRayScene(asset));
+    expect(asset.bounds).toEqual(first.bounds);
+    expect(validateRayScene(first)).toEqual({ ok: true, errors: [] });
+  });
+
+  test('uploaded drawables expose availability without building and build on demand', async () => {
+    const device = { createBuffer: jest.fn((desc) => ({ desc })), queue: { writeBuffer: jest.fn() } };
+    const drawable = await parseGltfForBackend({ device }, singleTriangleFiles());
+    expect(drawable.rayTracing.available).toBe(true);
+    expect(prepareRayScene).not.toHaveBeenCalled();
+    const scene = drawable.rayTracing.preparedRayScene;
+    expect(prepareRayScene).toHaveBeenCalledTimes(1);
+    expect(drawable.rayTracing.preparedRayScene).toBe(scene);
+    expect(drawable.rayTracing.asset.rayScene).toBe(scene);
+    expect(prepareRayScene).toHaveBeenCalledTimes(1);
+  });
+
+  test('rejects a singular node transform at parse time without building the scene', async () => {
+    const files = singleTriangleFiles();
+    const gltf = JSON.parse(new TextDecoder().decode(await files.get('model/triangle.gltf').arrayBuffer()));
+    gltf.scenes = [{ nodes: [0] }];
+    gltf.scene = 0;
+    gltf.nodes = [{ mesh: 0, scale: [0, 1, 1] }];
+    const binary = await files.get('model/triangle.bin').arrayBuffer();
+    await expect(parseGltfAsset(filesFromDocument(gltf, [binary])))
+      .rejects.toThrow(/Invalid RayScene[\s\S]*Instance 0\.worldMatrix must be invertible/);
+    expect(prepareRayScene).not.toHaveBeenCalled();
+  });
+
+  test('vertex-level validation runs when the prepared scene is first built', async () => {
+    const files = instancedSceneFiles();
+    const binary = await files.get('nested/scene.bin').arrayBuffer();
+    new Float32Array(binary, 0, 3).set([Number.NaN, 0, 0]);
+    const asset = await parseGltfAsset(files);
+    expect(prepareRayScene).not.toHaveBeenCalled();
+    expect(() => asset.rayScene).toThrow(/Invalid RayScene[\s\S]*must be finite/);
   });
 });

@@ -1,8 +1,7 @@
 // GPU depth sort for Gaussian splats (4 x 8-bit LSD radix sort).
 //
-// Exact alternative to the bitonic sort in splat-sort.wgsl: O(N) work in ~13
-// dispatches instead of O(N log²N) over O(log²N) dispatches, with no
-// power-of-two padding. Mirrors ordering/radix-reference.js, which is unit-tested
+// The depth sort: O(N) work in ~13 dispatches, with no power-of-two padding.
+// Mirrors ordering/radix-reference.js, which is unit-tested
 // in __tests__/radix-sort.test.js — the same JS-first pattern as
 // spatial/frustum.js ↔ splat-cull.wgsl. See docs/splat-radix-sort.md.
 //
@@ -155,36 +154,78 @@ fn scan_hist(@builtin(local_invocation_id) lid : vec3<u32>) {
 // scatter — move each element to base[digit][block] + its rank within the block.
 //
 // The scanned bases partition the output exactly, so blocks never collide and no
-// global atomics are needed; the shared cursor only assigns unique slots inside
-// one block's slice.
+// global atomics are needed.
 //
-// NOT stable: atomicAdd hands out ranks in arbitrary order, so elements sharing
-// a digit within a block may swap. Harmless for depth order — it only reorders
-// splats whose 32-bit keys are bit-identical, which bitonic leaves unordered too
-// (see the tie caveat in docs/splat-radix-sort.md).
+// STABLE, and it must be: this is an LSD sort, so each pass has to preserve the
+// order the previous passes established among elements that tie on the current
+// digit. (An earlier atomicAdd-ranked version was not; it left only the last
+// pass's byte correctly ordered — near enough for depth to look plausible, but
+// it scrambled the tile renderer's (tile | depth) runs.)
+//
+// Elements are visited in input order — round k covers block slots
+// [k*256, k*256 + 256), invocation t taking slot k*256 + t — and an element's
+// rank is: elements of the same digit in earlier rounds (`cursor`) plus
+// invocations t' < t with the same digit this round, counted by popcount over a
+// per-digit 256-bit ballot. Mirrors the running-counter rank in
+// ordering/radix-reference.js scatter().
 // ---------------------------------------------------------------------------
-var<workgroup> cursor    : array<atomic<u32>, 256>;
+var<workgroup> cursor    : array<u32, 256>;
 var<workgroup> blockBase : array<u32, 256>;
+// ballot[d * 8 + w], bit b: invocation w*32 + b holds digit d this round.
+var<workgroup> ballot    : array<atomic<u32>, 2048>;
+
+const BALLOT_WORDS : u32 = 8u; // 256 invocations / 32 bits
 
 @compute @workgroup_size(256)
 fn scatter(
     @builtin(workgroup_id) wid : vec3<u32>,
     @builtin(local_invocation_id) lid : vec3<u32>,
 ) {
-    atomicStore(&cursor[lid.x], 0u);
+    cursor[lid.x] = 0u;
     // Cache this block's 256 bases once, instead of one global read per element.
     blockBase[lid.x] = hist[lid.x * rp.blockCount + wid.x];
-    workgroupBarrier();
 
+    let word = lid.x >> 5u;
+    let bit = 1u << (lid.x & 31u);
     let blockStart = wid.x * BLOCK;
+
     for (var k = 0u; k < ITEMS; k = k + 1u) {
+        // Invocation t owns digit t's ballot row: clear it for this round.
+        for (var w = 0u; w < BALLOT_WORDS; w = w + 1u) {
+            atomicStore(&ballot[lid.x * BALLOT_WORDS + w], 0u);
+        }
+        workgroupBarrier();
+
         let i = blockStart + k * WORKGROUP + lid.x;
-        if (i < rp.padded) {
-            let key = keysU32[rp.inBase + i];
-            let d = digitOf(key, rp.digitPass);
-            let dst = blockBase[d] + atomicAdd(&cursor[d], 1u);
+        let valid = i < rp.padded;
+        var key = 0u;
+        var d = 0u;
+        if (valid) {
+            key = keysU32[rp.inBase + i];
+            d = digitOf(key, rp.digitPass);
+            atomicOr(&ballot[d * BALLOT_WORDS + word], bit);
+        }
+        workgroupBarrier();
+
+        if (valid) {
+            // Same-digit invocations before this one in the current round.
+            var rank = countOneBits(atomicLoad(&ballot[d * BALLOT_WORDS + word]) & (bit - 1u));
+            for (var w = 0u; w < word; w = w + 1u) {
+                rank = rank + countOneBits(atomicLoad(&ballot[d * BALLOT_WORDS + w]));
+            }
+            let dst = blockBase[d] + cursor[d] + rank;
             keysU32[rp.outBase + dst] = key;
             idx[rp.outBase + dst] = idx[rp.inBase + i];
         }
+        // Every read of cursor/ballot for this round is done before either changes.
+        workgroupBarrier();
+
+        // Advance digit t's cursor past this round's elements of that digit.
+        var n = 0u;
+        for (var w = 0u; w < BALLOT_WORDS; w = w + 1u) {
+            n = n + countOneBits(atomicLoad(&ballot[lid.x * BALLOT_WORDS + w]));
+        }
+        cursor[lid.x] = cursor[lid.x] + n;
+        workgroupBarrier();
     }
 }

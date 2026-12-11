@@ -4,37 +4,53 @@
  * @license MIT
  *
  * Pure (no GPU): buckets splats into a dim³ uniform grid and returns flat arrays
- * the GPU frustum-cull pass consumes — splats grouped by cell (`splatOrder`) plus
- * per-cell prefix offsets (`cellStart`). One of the two spatial structures the
- * Culled reduction prototypes (see docs/splat-ordering.md).
+ * the GPU frustum-cull pass consumes — per-cell prefix offsets (`cellStart`) and
+ * per-cell AABBs (`bounds`). Splat ids grouped by cell (`splatOrder`) are built
+ * only on request, since only tests read them. One of the two spatial structures
+ * the Culled reduction prototypes (see docs/splat-ordering.md).
  */
 
 // Floor for cell extents so a degenerate (flat/point) cloud never yields a
 // zero-width cell (which would divide by zero when assigning splats).
 const MIN_EXTENT = 1e-6;
 
+/** Cells per axis of the Culled reduction's grid. */
+export const CULL_GRID_DIM = 16;
+
+/**
+ * The cull grid for a splat set: CULL_GRID_DIM cells per axis, no splatOrder.
+ * Pure, so the splat worker builds it at load and the main thread never walks
+ * the centers (the drawable stores it as `cullGrid`).
+ * @param {Float32Array|number[]} positions xyz triples, length >= 3*count
+ * @param {number} count splat count
+ */
+export function buildCullGrid(positions, count) {
+    return buildGrid(positions, count, { dim: CULL_GRID_DIM });
+}
+
 /**
  * Build a uniform grid over splat centers.
  * @param {Float32Array|number[]} positions xyz triples, length >= 3*count
  * @param {number} count splat count
- * @param {{dim?: number}} [opts] cells per axis (default 16)
+ * @param {{dim?: number, withOrder?: boolean}} [opts] cells per axis (default 16);
+ *   `withOrder` also returns `splatOrder` (off by default: the cull path never reads it)
  * @returns {{
  *   dim: number, min: number[], cellSize: number[], cellCount: number,
- *   cellStart: Uint32Array, splatOrder: Uint32Array,
+ *   cellStart: Uint32Array, bounds: Float64Array, splatOrder?: Uint32Array,
  * }}
  *   `cellStart` has length cellCount+1 (exclusive prefix sum; last = count).
- *   `splatOrder` is a permutation of [0, count) grouped by cell.
+ *   `bounds` holds six doubles per cell, min xyz then max xyz (same values as cellAABB).
+ *   `splatOrder`, when requested, is a permutation of [0, count) grouped by cell.
  */
-export function buildGrid(positions, count, { dim = 16 } = {}) {
+export function buildGrid(positions, count, { dim = 16, withOrder = false } = {}) {
     dim = Math.max(1, dim | 0);
     const cellCount = dim * dim * dim;
 
     if (!count || count < 0) {
-        return {
-            dim, min: [0, 0, 0], cellSize: [1, 1, 1], cellCount,
-            cellStart: new Uint32Array(cellCount + 1),
-            splatOrder: new Uint32Array(0),
-        };
+        return assembleGrid(
+            dim, [0, 0, 0], [1, 1, 1], new Uint32Array(cellCount + 1),
+            withOrder ? new Uint32Array(0) : null,
+        );
     }
 
     // AABB over centers.
@@ -73,14 +89,24 @@ export function buildGrid(positions, count, { dim = 16 } = {}) {
     for (let c = 0; c < cellCount; c++) cellStart[c + 1] = cellStart[c] + counts[c];
 
     // Scatter splat ids grouped by cell.
-    const cursor = cellStart.slice(0, cellCount);
-    const splatOrder = new Uint32Array(count);
-    for (let i = 0; i < count; i++) {
-        const c = cellOf[i];
-        splatOrder[cursor[c]++] = i;
+    let splatOrder = null;
+    if (withOrder) {
+        splatOrder = new Uint32Array(count);
+        const cursor = cellStart.slice(0, cellCount);
+        for (let i = 0; i < count; i++) {
+            const c = cellOf[i];
+            splatOrder[cursor[c]++] = i;
+        }
     }
 
-    return { dim, min, cellSize, cellCount, cellStart, splatOrder };
+    return assembleGrid(dim, min, cellSize, cellStart, splatOrder);
+}
+
+function assembleGrid(dim, min, cellSize, cellStart, splatOrder) {
+    const grid = { dim, min, cellSize, cellCount: dim * dim * dim, cellStart, bounds: null };
+    grid.bounds = cellBounds(grid);
+    if (splatOrder) grid.splatOrder = splatOrder;
+    return grid;
 }
 
 function clampCell(t, dim) {
@@ -88,6 +114,17 @@ function clampCell(t, dim) {
     if (c < 0) return 0;
     if (c >= dim) return dim - 1;
     return c;
+}
+
+/** Flat per-cell AABBs: bounds[6c..6c+5] = min xyz, max xyz, computed by cellAABB. */
+function cellBounds(grid) {
+    const bounds = new Float64Array(grid.cellCount * 6);
+    for (let c = 0; c < grid.cellCount; c++) {
+        const box = cellAABB(grid, c);
+        bounds.set(box.min, c * 6);
+        bounds.set(box.max, c * 6 + 3);
+    }
+    return bounds;
 }
 
 /**

@@ -1,14 +1,20 @@
 # Ordering Milestone C — GPU Radix Sort (implementation plan)
 
+> **Update 2026-11-17:** Bitonic was removed. **Radix is the only splat depth sort.** The Sort axis
+> and `setSplatSort` are gone, `bitonic-backend.js` is deleted, and `splat-sort.wgsl` keeps only
+> `compute_keys`. The benchmark tables and the reasoning below are kept as history. Steps that
+> depended on Bitonic or on the Sort-axis UI (C4, the radix-vs-bitonic cases in C5) are marked as
+> historical. The radix-only equivalents are the goldens, the radix JS reference and the
+> `sort` timing line.
+
 Implementation plan for the **Radix** cell of the Sort axis in
 [splat-ordering.md](splat-ordering.md). That doc designs the three-axis matrix and resolves the
 architecture; this one is the build order for the single milestone that matters most right now.
 
-> **Status:** **shipped.** C0–C5 are done: radix is selectable in the matrix, exact against the
-> bitonic oracle, **6–8× faster on the sort** and **~2–2.7× faster per frame** (see
-> [Results](#results)). Milestones A and B
-> were shipped earlier (`SortBackend`/`ReductionStage`, `None` + `Culled`, `Bitonic`,
-> GPU-timestamp timing, matrix UI).
+> **Status:** **shipped.** C0–C5 are done. Radix was exact against the bitonic oracle (since
+> removed), **6–8× faster on the sort** and **~2–2.7× faster per frame** (see [Results](#results)).
+> Milestones A and B were shipped earlier (`SortBackend`/`ReductionStage`, `None` + `Culled`,
+> `Bitonic`, GPU-timestamp timing, matrix UI). Bitonic was removed on 2026-11-17.
 
 ## Results
 
@@ -78,9 +84,9 @@ Dispatch counts make the gap concrete at 1.36M splats:
 | Bitonic | **231** (`21·22/2` stages) | 2,097,152 | 35% |
 | Radix (4 × 8-bit LSD) | **~21** | 1,360,000 | 0% |
 
-Radix is also **exact**, which makes it the cheapest cell in the matrix to verify: `None+Radix` must
-be image-identical to `None+Bitonic`, and the existing golden-image harness already knows how to
-check that. And the shader is the one [splat-rendering.md](splat-rendering.md) earmarks for **tile
+Radix is also **exact**, which made it the cheapest cell in the matrix to verify: `None+Radix` had to
+be image-identical to `None+Bitonic`, and the existing golden-image harness already knew how to
+check that. (Bitonic has since been removed; the goldens remain the reference.) And the shader is the one [splat-rendering.md](splat-rendering.md) earmarks for **tile
 step 4** — so C unblocks the tile renderer's global `(tile, depth)` sort as a side effect.
 
 ---
@@ -195,18 +201,25 @@ flowchart LR
   uniform add. Smaller blocks would force a general multi-level scan for no gain.
 - **Scan is digit-major** (all blocks of digit 0, then digit 1, …) so one exclusive scan yields
   every `(digit, block)` its global base offset.
-- **Scatter destination** = `blockBase[digit][block] + rank within block`, where the local rank
-  comes from a workgroup-shared counting scan — *not* from atomics, which would make the sort
-  unstable and non-deterministic frame to frame.
+- **Scatter destination** = `blockBase[digit][block] + rank within block`. The rank must be
+  **stable**: elements with the same digit keep their input order, because each LSD pass has to
+  preserve the order the earlier passes established. The shader gets this from a per-digit 256-bit
+  ballot in workgroup memory. Each invocation sets its bit with `atomicOr`, and its rank is a
+  `countOneBits` popcount over the lower-indexed invocations plus a per-digit cursor carried across
+  rounds. Atomics appear only where the result is independent of order: the histogram count and the
+  ballot bit-set. Ranking with `atomicAdd` hands out slots in arbitrary order, which is unstable and
+  breaks multi-pass LSD; the scatter was changed to the ballot form in `fdccf4a`.
 - **All dispatches go in a single `beginComputePass`.** WebGPU orders dispatches within a pass and
   synchronises storage writes between them, so no explicit barriers are needed — and it means the
   whole radix wears the existing `frame.gpuTimer.span('sort')` bracket, making the number directly
   comparable to bitonic's.
 
 > **De-risking option if the scan fights back:** land a naive variant first (global-atomic
-> histogram, single-workgroup scan, atomic-bump scatter). It is slower and unstable on ties, but it
-> is correct on distinct keys and isolates whether a bug is in the *encoding* or in the *scan*.
-> Only worth reaching for if C3 passes and the GPU still disagrees.
+> histogram, single-workgroup scan, atomic-bump scatter). It is slower, and its atomic-bump scatter
+> is unstable, so it does not sort correctly across the four passes even for distinct keys (the
+> failure is covered by "unstable scatter breaks LSD" in `__tests__/radix-sort.test.js`). Use it
+> only to isolate an encoding bug from a scan bug in a single pass. Only worth reaching for if C3
+> passes and the GPU still disagrees.
 
 ---
 
@@ -215,8 +228,8 @@ flowchart LR
 Implements the existing `SortBackend` contract verbatim — `prepare(drawable)`, `run(frame,
 drawable, reduction)`, `get indexBuffer()`, `releaseDrawable()`, `destroy()` — so it drops into
 [splat-renderer.js:167](../scripts/engine/renderers/splat-renderer.js#L167) with **zero renderer
-change**. `run()` mirrors [bitonic-backend.js](../scripts/engine/ordering/bitonic-backend.js)'s
-structure exactly, including the `maskKeys` hook in the same position between keys and sort.
+change**. `run()` was written to mirror the structure of the since-deleted `bitonic-backend.js` exactly,
+including the `maskKeys` hook in the same position between keys and sort.
 
 Three details that decide whether this works:
 
@@ -225,7 +238,7 @@ Three details that decide whether this works:
    `padded = alignUp(count, 4096)` instead of `nextPow2(count)`, so tail entries get `FAR_KEY` and
    sink. `createSortBuffers` currently hardcodes `nextPow2` sizing
    ([splat-helpers.js](../scripts/engine/splat-helpers.js)) and needs parameterising, not
-   replacing — bitonic still wants `nextPow2`.
+   replacing — bitonic still wanted `nextPow2` (historical; bitonic has been removed).
 
 2. **Ping-pong parity is a correctness invariant, not a detail.** The render bind group binds
    `sortBackend.indexBuffer` once at `prepare()` time
@@ -267,9 +280,9 @@ Two findings worth carrying into C1:
 
 ---
 
-## C4 — Wire the Sort axis ✅
+## C4 — Wire the Sort axis ✅ (historical; the Sort axis was removed 2026-11-17)
 
-Currently the reduction axis is switchable but the sort axis is hardcoded
+Historical: at the time, the reduction axis was switchable but the sort axis was hardcoded
 ([splat-renderer.js:49](../scripts/engine/renderers/splat-renderer.js#L49)) and Radix is greyed out
 in the UI ([App.jsx:761](../ui/src/App.jsx#L761)). Symmetric to the existing `setSplatReduction`
 path:
@@ -286,9 +299,9 @@ path:
 
 ## C5 — Verify, then record ✅
 
-**Correctness.** Radix is exact, so the gate is pixel equality against the oracle. Add `*-radix`
-mirrors of the existing cases to [visual/cases.mjs](../visual/cases.mjs) — the file already carries
-`reduction` per case, so it needs a `sort` field:
+**Correctness (historical).** At the time, radix was exact, so the gate was pixel equality against the
+Bitonic oracle. `*-radix` mirrors of the existing cases were added to
+[visual/cases.mjs](../visual/cases.mjs), with a `sort` field per case:
 
 ```
 front-sh3-none-radix     ≡ front-sh3-none
@@ -296,14 +309,19 @@ threeq-sh3-none-radix    ≡ threeq-sh3-none
 threeq-sh3-culled-radix  ≡ threeq-sh3-culled   ← proves Culled+Radix composes
 ```
 
+**Current gate (2026-11-17).** The `sort` axis and the `*-radix` cases were removed from
+`visual/cases.mjs`. The existing goldens are kept unchanged, since radix already matched them
+pixel-for-pixel, and they are the correctness gate for the radix-only renderer.
+
 > **One honest caveat.** "Image-identical" holds up to **exact ties** in the 32-bit depth key.
-> Alpha-over is not commutative, and neither sort is stable *relative to the other* — radix will be
-> internally stable (C3), bitonic is not. Distinct splat positions make exact key ties rare, but
-> duplicated or axis-aligned splats can produce them. If a case diffs, count tied keys before
+> Alpha-over is not commutative, so the two sorts can order tied splats differently. The radix
+> scatter is stable (C1): equal keys keep the index order `compute_keys` seeded (`indices[i] = i`).
+> Bitonic gives no such guarantee for equal keys. Distinct splat positions make exact key ties rare,
+> but duplicated or axis-aligned splats can produce them. If a case diffs, count tied keys before
 > assuming a bug; a handful of isolated pixels at tie sites is expected, a coherent region is not.
 
-**Speed.** Sweep `{85k, 340k, 1.36M} × {bitonic, radix}` from the `sort` overlay line and publish
-the crossover. The expected shape — radix losing at 85k, winning decisively at 1.36M — is the
+**Speed (historical).** Sweep `{85k, 340k, 1.36M} × {bitonic, radix}` from the `sort` overlay line and
+publish the crossover. The Bitonic side of this sweep no longer exists. The expected shape — radix losing at 85k, winning decisively at 1.36M — is the
 result, not a disappointment; it is the argument for keeping both cells live.
 
 **Record** in [splat-ordering.md](splat-ordering.md): flip the milestone C row to ✅ and add a
@@ -324,11 +342,12 @@ scripts/engine/ordering/radix-backend.js         ✅   (C2) SortBackend impl
 C0 needed no new code — the ladder was already in `assets/3dgs/cluster-fly.zip`, now extracted to
 `assets/3dgs/cluster-fly/` (gitignored).
 
-Touched: [splat-helpers.js](../scripts/engine/splat-helpers.js) (parameterise `createSortBuffers`
+Touched (at the time): [splat-helpers.js](../scripts/engine/splat-helpers.js) (parameterise `createSortBuffers`
 padding), [splat-renderer.js](../scripts/engine/renderers/splat-renderer.js) (`setSort` + re-prepare),
 [webgpu-scene.js](../scripts/engine/webgpu-scene.js) + [webgpu-facade.js](../scripts/engine/webgpu-facade.js)
 (`setSplatSort`), [App.jsx](../ui/src/App.jsx) (un-grey Radix),
 [visual/cases.mjs](../visual/cases.mjs) (radix cases), [splat-ordering.md](splat-ordering.md) (record).
+The `setSort`, `setSplatSort`, Sort-axis UI and radix cases listed here were removed on 2026-11-17.
 
 Deliberately untouched: `splat-cull.wgsl`, `culled-reduction.js`, `splat-sort.wgsl`. If C ends up
 editing any of them, the key-encoding decision has been abandoned somewhere — worth stopping to
@@ -343,7 +362,9 @@ check why.
    validation error; *(b)* request a raised `maxStorageBufferBindingSize` in
    `requestDevice({ requiredLimits })` where the adapter reports headroom. Past that, chunked splat
    buffers — a genuine design change, not a patch.
-2. **Tile step 4 is unblocked.** The same shader sorts `(tileId << depthBits) | quantizedDepth`
-   keys; only the key composition differs. Tile steps 2–5 become the natural next track.
+2. **Tile step 4 shipped.** The compute tile renderer (`fdccf4a`) sorts
+   `(tileId << depthBits) | depthKey` keys with the same four 8-bit passes (`TileKeySort` in
+   [tile-key-sort.js](../scripts/engine/ordering/tile-key-sort.js)); only the key composition
+   differs. See [splat-rendering.md](splat-rendering.md#compute-tile-renderer).
 3. **Milestone D (`Coarse`) gets cheaper.** Its cell-rank key hint occupies the high bits of the
    same u32 key radix already sorts — the encoding built in C1 is the slot it plugs into.

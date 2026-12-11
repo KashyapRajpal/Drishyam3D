@@ -93,3 +93,72 @@ describe('CPU ray controller', () => {
     expect(worker.postMessage.mock.calls.filter(([message]) => message.type === 'destroy')).toHaveLength(1);
   });
 });
+
+describe('CPU ray controller sample cap', () => {
+  function startRendering(options = {}) {
+    const harness = setup();
+    const generation = harness.controller.initialize({}, {}, options);
+    harness.controller.render({ width: 1, height: 1, cameraFrame: {} });
+    harness.worker.emit({ type: 'ready', generation });
+    return { ...harness, generation };
+  }
+
+  const renderPosts = (worker) => worker.postMessage.mock.calls.filter(([message]) => message.type === 'render');
+
+  test('passes maxSamples with each render and stops requesting passes at the cap', () => {
+    const { worker, controller, generation } = startRendering({ maxSamples: 2 });
+    worker.emit({ type: 'pass-complete', generation, spp: 1, elapsedMs: 1, rays: 1 });
+    worker.emit({ type: 'pass-complete', generation, spp: 2, elapsedMs: 1, rays: 1 });
+
+    const renders = renderPosts(worker);
+    expect(renders).toHaveLength(2);
+    expect(renders.map(([message]) => message)).toEqual([
+      expect.objectContaining({ passIndex: 0, maxSamples: 2 }),
+      expect.objectContaining({ passIndex: 1, maxSamples: 2 }),
+    ]);
+    expect(controller.getStats()).toMatchObject({ spp: 2, sppCap: 2 });
+  });
+
+  test('defaults the cap to 100000 when initialize settings omit it', () => {
+    const { controller } = startRendering({});
+    expect(controller.getStats().sppCap).toBe(100000);
+  });
+
+  test('raising the cap on an idle capped controller requests the next pass without re-initializing', () => {
+    const { worker, controller, generation } = startRendering({ maxSamples: 1 });
+    worker.emit({ type: 'pass-complete', generation, spp: 1, elapsedMs: 1, rays: 1 });
+    const initsBefore = worker.postMessage.mock.calls.filter(([message]) => message.type === 'init').length;
+    expect(renderPosts(worker)).toHaveLength(1);
+
+    controller.setSampleCap(3);
+    const renders = renderPosts(worker);
+    expect(renders).toHaveLength(2);
+    expect(renders[1][0]).toMatchObject({ passIndex: 1, maxSamples: 3 });
+    expect(worker.postMessage.mock.calls.filter(([message]) => message.type === 'init')).toHaveLength(initsBefore);
+    expect(controller.getStats().sppCap).toBe(3);
+  });
+
+  test('raising the cap during an in-flight pass does not post a second render', () => {
+    const { worker, controller } = startRendering({ maxSamples: 2 });
+    controller.setSampleCap(10);
+    expect(renderPosts(worker)).toHaveLength(1);
+  });
+
+  test('lowering the cap never cancels or re-initializes the worker', () => {
+    const { worker, controller, generation } = startRendering({ maxSamples: 10 });
+    controller.setSampleCap(1);
+    worker.emit({ type: 'pass-complete', generation, spp: 1, elapsedMs: 1, rays: 1 });
+    expect(renderPosts(worker)).toHaveLength(1);
+    expect(worker.postMessage.mock.calls.some(([message]) => message.type === 'cancel')).toBe(false);
+    expect(worker.postMessage.mock.calls.filter(([message]) => message.type === 'init')).toHaveLength(1);
+  });
+
+  test('reset after a cap change keeps the latest cap', () => {
+    const { worker, controller, generation } = startRendering({ maxSamples: 5 });
+    controller.setSampleCap(7);
+    controller.reset({ width: 1, height: 1, cameraFrame: {} });
+    const initMessage = worker.postMessage.mock.calls.filter(([message]) => message.type === 'init').at(-1)[0];
+    expect(initMessage.settings).toMatchObject({ maxSamples: 7 });
+    expect(generation).toBeLessThan(controller.getGeneration());
+  });
+});

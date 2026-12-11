@@ -9,20 +9,15 @@
  * disagreement localises to the shader rather than to the design — the same
  * JS-first pattern as spatial/frustum.js ↔ splat-cull.wgsl.
  *
- * **Where the reference and the GPU deliberately differ: tie order.** This
- * reference is *stable* — it ranks within a block by a running counter, so equal
- * keys keep their input order. The GPU scatter ranks with `atomicAdd`, which
- * hands out slots in nondeterministic order, so splats whose 32-bit keys are
- * bit-identical may come out permuted relative to this reference (and relative to
- * each other frame to frame).
- *
- * That is intended, not an oversight: contended atomics are far cheaper than a
- * stable in-block rank, and tie order is invisible in the rendered image except
- * where two splats have exactly equal depth. So the two agree on:
- *   - the set of indices (always a permutation of the input), and
- *   - the relative order of every pair of *distinct* keys.
- * They may disagree only on the internal order of a tie group. Tests here assert
- * stability as a property of *this reference*, not as a GPU contract.
+ * **Stability is a correctness requirement, not a tie-breaking nicety.** This is
+ * an LSD sort: pass p must keep the order passes 0…p-1 established among elements
+ * that tie on digit p, or only the final pass's byte ends up ordered. The scatter
+ * here ranks by a running counter (stable), and the GPU scatter matches it with a
+ * ballot-and-popcount rank. An earlier GPU version ranked with `atomicAdd` on the
+ * belief that instability only permuted bit-identical keys; in a multi-pass sort
+ * it scrambles *distinct* keys too (see "unstable scatter breaks LSD" in
+ * __tests__/radix-sort.test.js). Depth order stayed roughly right, which hid it;
+ * the tile renderer's (tile | depth) keys exposed it.
  *
  * Not imported by the renderer at runtime; the GPU does the real work. Kept here
  * next to the backend it specifies (see docs/splat-radix-sort.md).
@@ -153,10 +148,9 @@ export function exclusiveScan(arr) {
  * Scatter for one pass: each element lands at its (digit, block) base plus its
  * rank among same-digit elements earlier *in its own block*.
  *
- * The rank comes from a running per-block counter, which makes this reference
- * stable. The GPU uses `atomicAdd` for the same rank, which is not stable — see
- * the tie-order note in the file header. Both place every element in the same
- * (digit, block) slice; only the order *within* a tie group can differ.
+ * The rank comes from a running per-block counter, which makes this scatter
+ * stable — required for LSD correctness (see the file header). The GPU scatter
+ * computes the same rank, so the two produce identical output.
  *
  * @param {Uint32Array} keysIn @param {Uint32Array} idxIn
  * @param {Uint32Array} keysOut @param {Uint32Array} idxOut
@@ -184,9 +178,9 @@ export function scatter(keysIn, idxIn, keysOut, idxOut, base, pass, blockSize = 
  * Full 4-pass LSD radix sort of splat indices by ascending depth key.
  *
  * Ascending order = most-negative view z (farthest) first = correct
- * back-to-front draw order, matching the bitonic backend it replaces.
+ * back-to-front draw order.
  *
- * Stable here (see the file header); the GPU equivalent is not, on tied keys.
+ * Stable, as is the GPU equivalent (see the file header).
  *
  * **Ping-pong parity is load-bearing.** RADIX_PASSES is even, so the result ends
  * back in the A buffers — which is why the GPU renderer's bind group, built once

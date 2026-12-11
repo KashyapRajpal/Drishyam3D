@@ -97,19 +97,46 @@ let created = 0;
 const rows = [];
 
 for (const c of cases) {
+    process.stdout.write(`  … ${c.name}\n`);
     await page.evaluate((c) => {
         const e = window.__DRISHYAM_ENGINE;
         e.camera.setPose(c.rotX, c.rotY, c.zoom);
         e.setSplatShDegree(c.sh);
         e.setSplatReduction(c.reduction);
+        e.setSplatRenderMode(c.render ?? 'instanced');
+        // Always set (an empty stack when the case has none) so effects never leak between cases.
+        e.setPostEffects(c.effects ?? []);
+        // Likewise always set, so a relight or debug view never leaks into the next case.
+        e.setSplatDebugMode(c.debug ?? 'off');
+        e.setSplatRelight(c.relight ?? { enabled: false });
     }, c);
     await page.waitForTimeout(config.frameMs);
+    // A fixed wait is not enough once a frame can take longer than it (the
+    // milestone-2 tile renderer runs ~0.4 s/frame): let two frames be scheduled
+    // with the new settings, then wait for the GPU to finish them, so the
+    // screenshot can never catch the previous case's image.
+    await page.evaluate(async () => {
+        const e = window.__DRISHYAM_ENGINE;
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        await e.device?.queue.onSubmittedWorkDone();
+    });
 
     const shot = await canvas.screenshot();
     fs.writeFileSync(path.join(outputDir, `${c.name}.png`), shot);
-    const goldenPath = path.join(goldenDir, `${c.name}.png`);
+    const goldenPath = path.join(goldenDir, `${c.goldenOf ?? c.name}.png`);
 
-    if (update || !fs.existsSync(goldenPath)) {
+    if (c.goldenOf) {
+        // Cross-renderer case: never writes a golden, and needs the oracle's.
+        if (update) {
+            rows.push(`  · skipped  ${c.name}  (compares against ${c.goldenOf})`);
+            continue;
+        }
+        if (!fs.existsSync(goldenPath)) {
+            failures++;
+            rows.push(`  ✗ FAIL     ${c.name}  missing oracle golden ${c.goldenOf}`);
+            continue;
+        }
+    } else if (update || !fs.existsSync(goldenPath)) {
         fs.writeFileSync(goldenPath, shot);
         created++;
         rows.push(`  ${update ? '↻ updated' : '＋ created'}  ${c.name}`);
@@ -128,9 +155,10 @@ for (const c of cases) {
     const ratio = mismatched / (golden.width * golden.height);
     fs.writeFileSync(path.join(outputDir, `${c.name}.diff.png`), PNG.sync.write(diff));
 
-    if (ratio > config.threshold) {
+    const threshold = c.threshold ?? config.threshold;
+    if (ratio > threshold) {
         failures++;
-        rows.push(`  ✗ FAIL     ${c.name}  ${(ratio * 100).toFixed(3)}% differ (> ${(config.threshold * 100).toFixed(2)}%)`);
+        rows.push(`  ✗ FAIL     ${c.name}  ${(ratio * 100).toFixed(3)}% differ (> ${(threshold * 100).toFixed(2)}%)`);
     } else {
         rows.push(`  ✓ ok       ${c.name}  ${(ratio * 100).toFixed(3)}% differ`);
     }

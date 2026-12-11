@@ -10,21 +10,84 @@ export const MATRIX_UNIFORM_SIZE = 128;
 // Material: baseColor vec4 (16) + hasTexture u32 (4) + 3x padding u32 (12) = 32 bytes
 export const MATERIAL_UNIFORM_SIZE = 32;
 
+export const POWER_PREFERENCES = Object.freeze(['high-performance', 'low-power']);
+// Discrete GPUs are what a user means by "fast"; on dual-GPU Macs Chrome picks the
+// integrated GPU when no preference is given, which is several times slower.
+export const DEFAULT_POWER_PREFERENCE = 'high-performance';
+
+/** Returns the value if it is a supported power preference, otherwise the default. */
+export function normalizePowerPreference(value) {
+    return POWER_PREFERENCES.includes(value) ? value : DEFAULT_POWER_PREFERENCE;
+}
+
+const VENDOR_LABELS = Object.freeze({
+    amd: 'AMD',
+    intel: 'Intel',
+    nvidia: 'NVIDIA',
+    apple: 'Apple',
+});
+
+/**
+ * Human-readable adapter name for the stats HUD, e.g. "AMD rdna-1".
+ * WHY: powerPreference is only a hint — single-GPU machines ignore it — so this
+ * reports the adapter that was actually obtained, not the one that was requested.
+ * @param {{vendor?: string, architecture?: string, device?: string, description?: string}|null|undefined} info
+ * @returns {string}
+ */
+export function formatAdapterLabel(info) {
+    const vendorRaw = (info?.vendor ?? '').trim();
+    const vendor = VENDOR_LABELS[vendorRaw.toLowerCase()] ?? vendorRaw;
+    const architecture = (info?.architecture ?? '').trim();
+    const label = [vendor, architecture].filter(Boolean).join(' ') || (info?.description ?? '').trim();
+    return label.replace(/\s+/g, ' ').trim() || 'Unknown GPU';
+}
+
+/**
+ * GPUAdapterInfo exposes its fields as getters, so they must be copied out
+ * explicitly before the object can be stored or spread.
+ */
+async function readAdapterInfo(adapter) {
+    let info = adapter.info;
+    if (!info) {
+        try {
+            info = await adapter.requestAdapterInfo?.();
+        } catch (e) {
+            info = null;
+        }
+    }
+    if (!info) return null;
+    return {
+        vendor: info.vendor ?? '',
+        architecture: info.architecture ?? '',
+        device: info.device ?? '',
+        description: info.description ?? '',
+    };
+}
+
 /**
  * Requests a WebGPU adapter and device, then configures the canvas context.
  * Throws if WebGPU is unavailable in the browser.
  * @param {HTMLCanvasElement} canvas
- * @returns {Promise<{device: GPUDevice, context: GPUCanvasContext, format: GPUTextureFormat}>}
+ * @param {{ powerPreference?: 'high-performance'|'low-power' }} [options]
+ * @returns {Promise<{
+ *   device: GPUDevice,
+ *   context: GPUCanvasContext,
+ *   format: GPUTextureFormat,
+ *   adapterInfo: {vendor: string, architecture: string, device: string, description: string}|null,
+ *   powerPreference: 'high-performance'|'low-power',
+ * }>}
  */
-export async function initWebGPU(canvas) {
+export async function initWebGPU(canvas, { powerPreference = DEFAULT_POWER_PREFERENCE } = {}) {
     if (!navigator.gpu) {
         throw new Error('WebGPU is not supported in this browser.');
     }
 
-    const adapter = await navigator.gpu.requestAdapter();
+    const preference = normalizePowerPreference(powerPreference);
+    const adapter = await navigator.gpu.requestAdapter({ powerPreference: preference });
     if (!adapter) {
         throw new Error('No WebGPU adapter found.');
     }
+    const adapterInfo = await readAdapterInfo(adapter);
 
     // Opt into timestamp queries for per-pass GPU timing when the adapter supports it.
     const requiredFeatures = [];
@@ -48,7 +111,7 @@ export async function initWebGPU(canvas) {
 
     context.configure({ device, format, alphaMode: 'premultiplied' });
 
-    return { device, context, format };
+    return { device, context, format, adapterInfo, powerPreference: preference };
 }
 
 /**
@@ -183,7 +246,21 @@ export function createDepthTexture(device, width, height) {
     return device.createTexture({
         size: [width, height, 1],
         format: 'depth24plus',
-        usage: GPUTextureUsage.RENDER_ATTACHMENT,
+        // TEXTURE_BINDING lets post-processing (depth of field) sample the depth.
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+}
+
+/**
+ * Colour target that is also sampleable: the scene's offscreen render target and
+ * the post chain's ping-pong textures share this one definition.
+ * @returns {GPUTexture}
+ */
+export function createRenderTargetTexture(device, width, height, format) {
+    return device.createTexture({
+        size: [width, height, 1],
+        format,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
     });
 }
 
@@ -246,4 +323,19 @@ export function createBindGroup(device, pipeline, { matrixBuffer, materialBuffer
             { binding: 3, resource: texture.createView() },
         ],
     });
+}
+
+/**
+ * Appends shared WGSL snippets to a shader. WGSL has no #include, so every
+ * shader that reuses a snippet (splat-sh.wgsl, fullscreen-triangle.wgsl) is
+ * composed through here. Snippets are appended, not prepended, so line numbers
+ * in the original source (e.g. pragma errors) stay valid.
+ * @param {string} wgslSource
+ * @param {...string} snippets  each must be a non-empty string
+ */
+export function composeWgsl(wgslSource, ...snippets) {
+    snippets.forEach((snippet, i) => {
+        if (!snippet) throw new Error(`Shared WGSL snippet #${i + 1} is missing.`);
+    });
+    return [wgslSource, ...snippets].join('\n');
 }

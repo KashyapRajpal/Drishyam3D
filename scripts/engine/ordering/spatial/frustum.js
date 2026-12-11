@@ -11,7 +11,6 @@
  * to WebGPU's tighter [0, w] hardware clip (it never rejects a visible cell).
  */
 import { multiplyMatrices } from '../../matrix.js';
-import { cellAABB } from './grid.js';
 
 // Row r of a column-major mat4 (element (row, col) lives at col*4 + row).
 function row(m, r) { return [m[r], m[4 + r], m[8 + r], m[12 + r]]; }
@@ -47,6 +46,35 @@ export function extractFrustumPlanes(vp) {
 }
 
 /**
+ * The six planes flattened to 24 numbers (a, b, c, d per plane, in extractFrustumPlanes
+ * order). Float64 by default, so counts computed from them match the double-precision
+ * planes exactly.
+ * @param {number[][]} planes from extractFrustumPlanes
+ * @param {Float64Array} [out] destination, length 24 (allocated when omitted)
+ * @returns {Float64Array}
+ */
+export function flattenPlanes(planes, out = new Float64Array(24)) {
+    for (let i = 0; i < 6; i++) out.set(planes[i], i * 4);
+    return out;
+}
+
+/**
+ * Positive-vertex test of the box bounds[off..off+5] (min xyz, max xyz) against flat
+ * planes. Allocation-free: the inner loop of cellVisibility and countVisibleSplats.
+ */
+function boxInFrustum(flat, bounds, off) {
+    for (let i = 0; i < 24; i += 4) {
+        const a = flat[i], b = flat[i + 1], c = flat[i + 2], d = flat[i + 3];
+        // Positive vertex: the box corner farthest along this plane's normal.
+        const px = a >= 0 ? bounds[off + 3] : bounds[off];
+        const py = b >= 0 ? bounds[off + 4] : bounds[off + 1];
+        const pz = c >= 0 ? bounds[off + 5] : bounds[off + 2];
+        if (a * px + b * py + c * pz + d < 0) return false;
+    }
+    return true;
+}
+
+/**
  * Conservative AABB-vs-frustum test using the positive-vertex method. Returns
  * false only when the box lies fully outside some plane, so it never produces a
  * false negative (never culls a box that is actually visible).
@@ -55,29 +83,38 @@ export function extractFrustumPlanes(vp) {
  * @param {number[]} max AABB max corner
  */
 export function aabbInFrustum(planes, min, max) {
-    for (let i = 0; i < planes.length; i++) {
-        const a = planes[i][0], b = planes[i][1], c = planes[i][2], d = planes[i][3];
-        // Positive vertex: the AABB corner farthest along this plane's normal.
-        const px = a >= 0 ? max[0] : min[0];
-        const py = b >= 0 ? max[1] : min[1];
-        const pz = c >= 0 ? max[2] : min[2];
-        if (a * px + b * py + c * pz + d < 0) return false;
-    }
-    return true;
+    return boxInFrustum(flattenPlanes(planes), [min[0], min[1], min[2], max[0], max[1], max[2]], 0);
 }
 
 /**
  * Per-cell visibility for a grid against frustum planes — the CPU twin of the
  * `cull_cells` compute pass (splat-cull.wgsl). Returned as 0/1 per linear cell.
- * @param {{cellCount:number}} grid from buildGrid
+ * @param {{cellCount:number, bounds:Float64Array}} grid from buildGrid
  * @param {number[][]} planes from extractFrustumPlanes
  * @returns {Uint8Array} length grid.cellCount
  */
 export function cellVisibility(grid, planes) {
+    const flat = flattenPlanes(planes);
     const vis = new Uint8Array(grid.cellCount);
     for (let c = 0; c < grid.cellCount; c++) {
-        const box = cellAABB(grid, c);
-        vis[c] = aabbInFrustum(planes, box.min, box.max) ? 1 : 0;
+        vis[c] = boxInFrustum(flat, grid.bounds, c * 6) ? 1 : 0;
     }
     return vis;
+}
+
+/**
+ * Exact visible-splat count: the summed populations of the visible cells. The same
+ * test as cellVisibility, without the per-cell array, so it is cheap enough to call
+ * on demand (the stats overlay) with no allocation.
+ * @param {{cellCount:number, bounds:Float64Array, cellStart:Uint32Array}} grid from buildGrid
+ * @param {Float64Array} flat planes from flattenPlanes
+ * @returns {number}
+ */
+export function countVisibleSplats(grid, flat) {
+    const { bounds, cellStart } = grid;
+    let visible = 0;
+    for (let c = 0; c < grid.cellCount; c++) {
+        if (boxInFrustum(flat, bounds, c * 6)) visible += cellStart[c + 1] - cellStart[c];
+    }
+    return visible;
 }

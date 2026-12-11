@@ -1,5 +1,10 @@
 # Phase 3 — 3D Gaussian Splatting Renderer
 
+> **Update 2026-11-17:** Bitonic was removed. **Radix is the only splat depth sort**
+> ([splat-radix-sort.md](splat-radix-sort.md), [splat-rendering.md](splat-rendering.md#sorting)).
+> The bitonic sort described in this plan (the MVP note in Step 4, the sort-cost row, and Phase 3a) is
+> historical. `splat-sort.wgsl` now provides only the depth-key pass (`compute_keys`).
+
 Plan for adding a 3D Gaussian Splatting (3DGS) renderer on top of the WebGPU backend
 delivered in Phase 2. This is the first of the two Phase 3 goals from the
 [README roadmap](../README.md#phase-3-advanced-rendering-capabilities); hardware ray
@@ -47,7 +52,7 @@ scripts/engine/
 
 assets/shaders/
   splat.wgsl               ← NEW: @vertex projects splat→2D conic, @fragment Gaussian falloff
-  splat-sort.wgsl          ← NEW: @compute depth-key generation + radix/bitonic sort
+  splat-sort.wgsl          ← NEW: @compute depth-key generation (the sort is splat-radix-sort.wgsl)
 ```
 
 ## Splat data model
@@ -88,8 +93,8 @@ color. MVP: SH degree 0 (constant color); higher degrees are a follow-up.
 
 ### Step 4 — `splat-sort.wgsl` (compute)
 `@compute` pass writes per-splat view-space depth keys, then sorts indices back-to-front.
-**MVP: bitonic sort** (simpler, self-contained, fine for ≤~10⁶ splats). Upgrade path: GPU
-radix sort for large scenes. Alternative MVP fallback: CPU `Array.sort` of an index typed
+**MVP (historical): bitonic sort** (simpler, self-contained, fine for ≤~10⁶ splats). Upgrade path:
+GPU radix sort for large scenes. This is now the only sort (see the update at the top). Alternative MVP fallback: CPU `Array.sort` of an index typed
 array each frame — slower but trivial to land first and swap out.
 
 ### Step 5 — `webgpu-splat-scene.js` (loop)
@@ -112,7 +117,7 @@ Add a route in [app-facade.js](../scripts/engine/app-facade.js) (`backend: 'webg
 
 | Topic | Detail |
 |---|---|
-| **Sort cost** | The depth sort dominates. Bitonic on GPU for MVP; radix sort later. Re-sort only when the camera moves enough to change order (optimization, not MVP). |
+| **Sort cost** | The depth sort dominates. Historical: bitonic on GPU for MVP, radix sort later. Radix is now the only sort. Re-sort only when the camera moves enough to change order (optimization, not MVP). |
 | **Memory** | 1M splats × ~ (3+1+3+4+3) floats ≈ 56 MB. Watch `maxStorageBufferBindingSize`; may need to chunk very large scenes. |
 | **Blending** | Premultiplied alpha-over, back-to-front. Color must be premultiplied in the fragment shader. |
 | **No depth buffer** | Splat pass disables depth-test/write; ordering comes entirely from the sort. (Mixing splats with triangle geometry in one scene is out of scope for MVP.) |
@@ -121,10 +126,10 @@ Add a route in [app-facade.js](../scripts/engine/app-facade.js) (`backend: 'webg
 
 ## Scope
 
-**Phase 3a (this effort):** Load a binary `.ply`, render with SH degree 0, GPU bitonic
-depth sort, instanced billboard splatting. Backend switch in the existing Settings UI.
+**Phase 3a (this effort, historical scope):** Load a binary `.ply`, render with SH degree 0, GPU bitonic
+depth sort (since replaced by radix), instanced billboard splatting. Backend switch in the existing Settings UI.
 
-**Phase 3b (follow-up):** Full SH (view-dependent color), GPU radix sort for large scenes,
+**Phase 3b (follow-up):** Full SH (view-dependent color), GPU radix sort for large scenes (done; radix is the only sort),
 `.splat`/compressed formats, sort-skip optimization on small camera deltas.
 
 **Phase 3c (implemented):** Multi-threaded CPU reference path tracer and WebGPU compute-shader path tracer (Cornell Box) + real-time hybrid ray-traced shadows on glTF with BLAS/TLAS acceleration.

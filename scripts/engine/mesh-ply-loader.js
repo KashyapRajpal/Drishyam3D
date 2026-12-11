@@ -16,28 +16,33 @@
  * resolve this by de-duplicating on the (vertexIndex, texVertexIndex) pair,
  * producing one GPU vertex per unique corner and a Uint32 index buffer.
  *
+ * Records are read straight from a DataView into typed arrays (no per-record
+ * objects or per-face arrays), so a 300k-vertex / 600k-face mesh parses in a few
+ * hundred milliseconds. Output is identical to the original object-based parser.
+ *
  * Like ply-loader.js this is GPU-free: it returns plain typed arrays the facade
- * uploads. It does NOT reorient the scene (no axis flip).
+ * uploads. It does NOT reorient the scene (no axis flip). Runs on the main
+ * thread here; splat-worker.js calls it off-thread (`'mesh-ply'` request).
  */
 
-// PLY property type -> { size in bytes, DataView getter name }.
+// PLY property type -> { size in bytes, kind: the DataView getter to use (see readScalar) }.
 const PLY_TYPES = {
-    char:   { size: 1, get: 'getInt8' },
-    uchar:  { size: 1, get: 'getUint8' },
-    int8:   { size: 1, get: 'getInt8' },
-    uint8:  { size: 1, get: 'getUint8' },
-    short:  { size: 2, get: 'getInt16' },
-    ushort: { size: 2, get: 'getUint16' },
-    int16:  { size: 2, get: 'getInt16' },
-    uint16: { size: 2, get: 'getUint16' },
-    int:    { size: 4, get: 'getInt32' },
-    uint:   { size: 4, get: 'getUint32' },
-    int32:  { size: 4, get: 'getInt32' },
-    uint32: { size: 4, get: 'getUint32' },
-    float:  { size: 4, get: 'getFloat32' },
-    float32:{ size: 4, get: 'getFloat32' },
-    double: { size: 8, get: 'getFloat64' },
-    float64:{ size: 8, get: 'getFloat64' },
+    char:   { size: 1, kind: 'i8' },
+    uchar:  { size: 1, kind: 'u8' },
+    int8:   { size: 1, kind: 'i8' },
+    uint8:  { size: 1, kind: 'u8' },
+    short:  { size: 2, kind: 'i16' },
+    ushort: { size: 2, kind: 'u16' },
+    int16:  { size: 2, kind: 'i16' },
+    uint16: { size: 2, kind: 'u16' },
+    int:    { size: 4, kind: 'i32' },
+    uint:   { size: 4, kind: 'u32' },
+    int32:  { size: 4, kind: 'i32' },
+    uint32: { size: 4, kind: 'u32' },
+    float:  { size: 4, kind: 'f32' },
+    float32:{ size: 4, kind: 'f32' },
+    double: { size: 8, kind: 'f64' },
+    float64:{ size: 8, kind: 'f64' },
 };
 
 const HEADER_TERMINATOR = 'end_header\n';
@@ -88,6 +93,108 @@ function parseHeader(bytes) {
     return { elements, dataOffset, littleEndian };
 }
 
+/** Sequential reader over the binary body. `pos` advances as values are read. */
+function bodyReader(arrayBuffer, offset, littleEndian) {
+    return { view: new DataView(arrayBuffer), pos: offset, littleEndian };
+}
+
+// Direct DataView calls per kind (not a dynamic `.call`), so the hot loops stay monomorphic.
+function readScalar(r, type) {
+    const { view, pos } = r;
+    const le = r.littleEndian;
+    let v;
+    switch (type.kind) {
+        case 'i8': v = view.getInt8(pos); break;
+        case 'u8': v = view.getUint8(pos); break;
+        case 'i16': v = view.getInt16(pos, le); break;
+        case 'u16': v = view.getUint16(pos, le); break;
+        case 'i32': v = view.getInt32(pos, le); break;
+        case 'u32': v = view.getUint32(pos, le); break;
+        case 'f32': v = view.getFloat32(pos, le); break;
+        default: v = view.getFloat64(pos, le);
+    }
+    r.pos = pos + type.size;
+    return v;
+}
+
+/** Index of the last property called `name` (later duplicates win), or -1. */
+function lastSlot(props, name) {
+    for (let j = props.length - 1; j >= 0; j--) if (props[j].name === name) return j;
+    return -1;
+}
+
+/** Value of slot `j` in a record, or NaN when the file does not declare it. */
+function pick(vals, j) {
+    return j < 0 ? NaN : vals[j];
+}
+
+/**
+ * Reads one record. Scalar values go to `vals[j]`. The items of the list at
+ * `listSlot` go to `items.data` and their count is returned; other lists are
+ * skipped (their slot in `vals` is left untouched).
+ */
+function readRecord(r, props, vals, listSlot, items) {
+    let count = 0;
+    for (let j = 0; j < props.length; j++) {
+        const p = props[j];
+        if (!p.list) {
+            vals[j] = readScalar(r, p.type);
+            continue;
+        }
+        const n = readScalar(r, p.list.countType);
+        if (j === listSlot) {
+            if (n > items.data.length) items.data = new Float64Array(n * 2);
+            for (let k = 0; k < n; k++) items.data[k] = readScalar(r, p.list.itemType);
+            count = n;
+        } else {
+            r.pos += n * p.list.itemType.size;
+        }
+    }
+    return count;
+}
+
+/** Growable list of raw triangle-corner indices (3 values per triangle). */
+class CornerList {
+    constructor(capacity) {
+        this.data = new Float64Array(Math.max(3, capacity));
+        this.length = 0;
+    }
+
+    push3(a, b, c) {
+        if (this.length + 3 > this.data.length) {
+            const grown = new Float64Array(this.data.length * 2);
+            grown.set(this.data);
+            this.data = grown;
+        }
+        const d = this.data;
+        const o = this.length;
+        d[o] = a;
+        d[o + 1] = b;
+        d[o + 2] = c;
+        this.length = o + 3;
+    }
+}
+
+/**
+ * Reads a polygon element and fan-triangulates each record's list `listName`.
+ * @returns {CornerList} triangles as raw corner indices, in file order.
+ */
+function readPolygons(r, el, listName, items) {
+    const out = new CornerList(el.count * 3);
+    const vals = new Float64Array(el.props.length);
+    const slot = lastSlot(el.props, listName);
+    for (let i = 0; i < el.count; i++) {
+        const n = readRecord(r, el.props, vals, slot, items);
+        const d = items.data;
+        for (let k = 1; k + 1 < n; k++) out.push3(d[0], d[k], d[k + 1]); // fan-triangulate
+    }
+    return out;
+}
+
+function checkIndex(value, limit, what) {
+    if (!(value >= 0 && value < limit)) throw new Error(`Invalid PLY: ${what} index ${value} out of range.`);
+}
+
 /**
  * Parses a binary triangle-mesh `.ply` ArrayBuffer.
  *
@@ -100,37 +207,13 @@ function parseHeader(bytes) {
  * }}  `vertexCount` is the number of INDICES to draw (indices.length).
  */
 export function parseMeshPly(arrayBuffer) {
-    const bytes = new Uint8Array(arrayBuffer);
-    const { elements, dataOffset, littleEndian } = parseHeader(bytes);
-    const view = new DataView(arrayBuffer);
-    const LE = littleEndian;
-    let cursor = dataOffset;
-
-    const readScalar = (type) => {
-        const v = view[type.get](cursor, LE);
-        cursor += type.size;
-        return v;
-    };
-
-    // Reads one record of `el`, returning a { propName: value | number[] } object.
-    const readRecord = (el) => {
-        const rec = {};
-        for (const p of el.props) {
-            if (p.list) {
-                const n = readScalar(p.list.countType);
-                const arr = new Array(n);
-                for (let j = 0; j < n; j++) arr[j] = readScalar(p.list.itemType);
-                rec[p.name] = arr;
-            } else {
-                rec[p.name] = readScalar(p.type);
-            }
-        }
-        return rec;
-    };
+    const { elements, dataOffset, littleEndian } = parseHeader(new Uint8Array(arrayBuffer));
+    const r = bodyReader(arrayBuffer, dataOffset, littleEndian);
+    const items = { data: new Float64Array(16) }; // scratch for one polygon's list
 
     let srcPositions = null, srcColors = null, srcNormals = null, srcVertexCount = 0;
-    const faces = [];       // triangles as [v0, v1, v2] (indices into srcPositions)
-    const texFaces = [];    // parallel triangles as [t0, t1, t2] (indices into mtv*)
+    let faceCorners = null;   // triangles -> corner vertex indices (into srcPositions)
+    let texCorners = null;    // parallel triangles -> texture-vertex indices (into mtv*)
     let mtvU = null, mtvV = null;
 
     for (const el of elements) {
@@ -141,75 +224,129 @@ export function parseMeshPly(arrayBuffer) {
             const hasNormal = el.props.some((p) => p.name === 'nx');
             if (hasColor) srcColors = new Float32Array(el.count * 3);
             if (hasNormal) srcNormals = new Float32Array(el.count * 3);
+            const sx = lastSlot(el.props, 'x'), sy = lastSlot(el.props, 'y'), sz = lastSlot(el.props, 'z');
+            const sr = lastSlot(el.props, 'red'), sg = lastSlot(el.props, 'green'), sb = lastSlot(el.props, 'blue');
+            const snx = lastSlot(el.props, 'nx'), sny = lastSlot(el.props, 'ny'), snz = lastSlot(el.props, 'nz');
+            const vals = new Float64Array(el.props.length);
             for (let i = 0; i < el.count; i++) {
-                const r = readRecord(el);
-                srcPositions[i * 3] = r.x; srcPositions[i * 3 + 1] = r.y; srcPositions[i * 3 + 2] = r.z;
-                if (hasColor) { srcColors[i * 3] = r.red / 255; srcColors[i * 3 + 1] = r.green / 255; srcColors[i * 3 + 2] = r.blue / 255; }
-                if (hasNormal) { srcNormals[i * 3] = r.nx; srcNormals[i * 3 + 1] = r.ny; srcNormals[i * 3 + 2] = r.nz; }
+                readRecord(r, el.props, vals, -1, items);
+                const o = i * 3;
+                srcPositions[o] = pick(vals, sx);
+                srcPositions[o + 1] = pick(vals, sy);
+                srcPositions[o + 2] = pick(vals, sz);
+                if (hasColor) {
+                    srcColors[o] = pick(vals, sr) / 255;
+                    srcColors[o + 1] = pick(vals, sg) / 255;
+                    srcColors[o + 2] = pick(vals, sb) / 255;
+                }
+                if (hasNormal) {
+                    srcNormals[o] = pick(vals, snx);
+                    srcNormals[o + 1] = pick(vals, sny);
+                    srcNormals[o + 2] = pick(vals, snz);
+                }
             }
         } else if (el.name === 'face') {
-            for (let i = 0; i < el.count; i++) {
-                const idx = readRecord(el).vertex_indices;
-                for (let k = 1; k + 1 < idx.length; k++) faces.push([idx[0], idx[k], idx[k + 1]]); // fan-triangulate
-            }
+            faceCorners = readPolygons(r, el, 'vertex_indices', items);
         } else if (el.name === 'multi_texture_vertex') {
             mtvU = new Float32Array(el.count);
             mtvV = new Float32Array(el.count);
+            const su = lastSlot(el.props, 'u'), sv = lastSlot(el.props, 'v');
+            const vals = new Float64Array(el.props.length);
             for (let i = 0; i < el.count; i++) {
-                const r = readRecord(el);
-                mtvU[i] = r.u; mtvV[i] = r.v;
+                readRecord(r, el.props, vals, -1, items);
+                mtvU[i] = pick(vals, su);
+                mtvV[i] = pick(vals, sv);
             }
         } else if (el.name === 'multi_texture_face') {
-            for (let i = 0; i < el.count; i++) {
-                const idx = readRecord(el).texture_vertex_indices;
-                for (let k = 1; k + 1 < idx.length; k++) texFaces.push([idx[0], idx[k], idx[k + 1]]);
-            }
+            texCorners = readPolygons(r, el, 'texture_vertex_indices', items);
         } else {
-            for (let i = 0; i < el.count; i++) readRecord(el); // skip unknown element
+            // Unknown element: read past its records.
+            const vals = new Float64Array(el.props.length);
+            for (let i = 0; i < el.count; i++) readRecord(r, el.props, vals, -1, items);
         }
     }
 
-    if (!srcPositions || faces.length === 0) {
+    if (!srcPositions || !faceCorners || faceCorners.length === 0) {
         throw new Error('PLY is not a triangle mesh (no vertex/face data).');
     }
 
-    const hasTexture = !!(mtvU && texFaces.length === faces.length);
+    // Texture coordinates apply only when every triangle has a texture triangle.
+    const hasTexture = !!(mtvU && texCorners && texCorners.length === faceCorners.length);
     const mtvCount = mtvU ? mtvU.length : 0;
 
-    // De-duplicate corners. Textured meshes key on (vertexIndex, texVertexIndex)
-    // to preserve UV seams; otherwise the mesh vertices are used directly.
-    const dedup = new Map();
-    const maxOut = faces.length * 3;
-    const outPos = new Float32Array(maxOut * 3);
-    const outUV = new Float32Array(maxOut * 2);
-    const outCol = srcColors ? new Float32Array(maxOut * 3) : null;
-    const indices = new Uint32Array(maxOut);
+    // De-duplicate corners. Textured meshes key on (vertexIndex, texVertexIndex) to
+    // preserve UV seams; otherwise the mesh vertices are used directly. Output
+    // vertices are numbered in order of first use, so the index buffer is stable.
+    const cornerCount = faceCorners.length;
+    const fc = faceCorners.data;
+    const tc = hasTexture ? texCorners.data : null;
+    const indices = new Uint32Array(cornerCount);
+    const outSrc = new Uint32Array(cornerCount);             // out vertex -> source vertex
+    const outTex = hasTexture ? new Uint32Array(cornerCount) : null; // out vertex -> texture vertex
+    const seenPlain = hasTexture ? null : new Int32Array(srcVertexCount).fill(-1);
+    // Textured: most mesh vertices have one UV, so the first output vertex per mesh
+    // vertex lives in typed arrays; only a second UV on the same vertex (a seam) uses `seams`.
+    const firstOut = hasTexture ? new Int32Array(srcVertexCount).fill(-1) : null;
+    const firstTex = hasTexture ? new Uint32Array(srcVertexCount) : null;
+    const seams = hasTexture ? new Map() : null;
     let outN = 0;
 
-    for (let f = 0; f < faces.length; f++) {
-        const vTri = faces[f];
-        const tTri = hasTexture ? texFaces[f] : null;
-        for (let c = 0; c < 3; c++) {
-            const vIdx = vTri[c];
-            const tIdx = tTri ? tTri[c] : 0;
-            const key = hasTexture ? vIdx * mtvCount + tIdx : vIdx;
-            let outIdx = dedup.get(key);
-            if (outIdx === undefined) {
+    for (let c = 0; c < cornerCount; c++) {
+        const vIdx = fc[c];
+        checkIndex(vIdx, srcVertexCount, 'vertex');
+        let outIdx;
+        if (hasTexture) {
+            const tIdx = tc[c];
+            checkIndex(tIdx, mtvCount, 'texture vertex');
+            outIdx = firstOut[vIdx];
+            if (outIdx < 0) {
                 outIdx = outN++;
-                dedup.set(key, outIdx);
-                outPos[outIdx * 3] = srcPositions[vIdx * 3];
-                outPos[outIdx * 3 + 1] = srcPositions[vIdx * 3 + 1];
-                outPos[outIdx * 3 + 2] = srcPositions[vIdx * 3 + 2];
-                if (hasTexture) { outUV[outIdx * 2] = mtvU[tIdx]; outUV[outIdx * 2 + 1] = mtvV[tIdx]; }
-                if (outCol) { outCol[outIdx * 3] = srcColors[vIdx * 3]; outCol[outIdx * 3 + 1] = srcColors[vIdx * 3 + 1]; outCol[outIdx * 3 + 2] = srcColors[vIdx * 3 + 2]; }
+                firstOut[vIdx] = outIdx;
+                firstTex[vIdx] = tIdx;
+                outSrc[outIdx] = vIdx;
+                outTex[outIdx] = tIdx;
+            } else if (firstTex[vIdx] !== tIdx) {
+                const key = vIdx * mtvCount + tIdx;
+                const seam = seams.get(key);
+                if (seam !== undefined) {
+                    outIdx = seam;
+                } else {
+                    outIdx = outN++;
+                    seams.set(key, outIdx);
+                    outSrc[outIdx] = vIdx;
+                    outTex[outIdx] = tIdx;
+                }
             }
-            indices[f * 3 + c] = outIdx;
+        } else {
+            outIdx = seenPlain[vIdx];
+            if (outIdx < 0) {
+                outIdx = outN++;
+                seenPlain[vIdx] = outIdx;
+                outSrc[outIdx] = vIdx;
+            }
         }
+        indices[c] = outIdx;
     }
 
-    const positions = outPos.slice(0, outN * 3);
-    const texCoords = outUV.slice(0, outN * 2);
-    const colors = outCol ? outCol.slice(0, outN * 3) : null;
+    const positions = new Float32Array(outN * 3);
+    const texCoords = new Float32Array(outN * 2);
+    const colors = srcColors ? new Float32Array(outN * 3) : null;
+    for (let o = 0; o < outN; o++) {
+        const v = outSrc[o] * 3;
+        positions[o * 3] = srcPositions[v];
+        positions[o * 3 + 1] = srcPositions[v + 1];
+        positions[o * 3 + 2] = srcPositions[v + 2];
+        if (hasTexture) {
+            const t = outTex[o];
+            texCoords[o * 2] = mtvU[t];
+            texCoords[o * 2 + 1] = mtvV[t];
+        }
+        if (colors) {
+            colors[o * 3] = srcColors[v];
+            colors[o * 3 + 1] = srcColors[v + 1];
+            colors[o * 3 + 2] = srcColors[v + 2];
+        }
+    }
 
     // Remap file-provided normals when they map cleanly to output vertices
     // (non-textured meshes key the de-dup on the plain vertex index); otherwise
@@ -217,11 +354,12 @@ export function parseMeshPly(arrayBuffer) {
     let normals;
     if (srcNormals && !hasTexture) {
         normals = new Float32Array(outN * 3);
-        dedup.forEach((outIdx, vIdx) => {
-            normals[outIdx * 3] = srcNormals[vIdx * 3];
-            normals[outIdx * 3 + 1] = srcNormals[vIdx * 3 + 1];
-            normals[outIdx * 3 + 2] = srcNormals[vIdx * 3 + 2];
-        });
+        for (let o = 0; o < outN; o++) {
+            const v = outSrc[o] * 3;
+            normals[o * 3] = srcNormals[v];
+            normals[o * 3 + 1] = srcNormals[v + 1];
+            normals[o * 3 + 2] = srcNormals[v + 2];
+        }
     } else {
         normals = computeNormals(positions, indices, outN);
     }
@@ -233,6 +371,18 @@ export function parseMeshPly(arrayBuffer) {
         hasTexture,
         bounds: computeBounds(srcPositions, srcVertexCount),
     };
+}
+
+/**
+ * Transferable ArrayBuffers of a parsed mesh, for zero-copy `postMessage`.
+ * Every array from `parseMeshPly` owns its buffer, so none is listed twice.
+ * @param {ReturnType<typeof parseMeshPly>} mesh
+ * @returns {ArrayBuffer[]}
+ */
+export function meshTransferables(mesh) {
+    const transfers = [mesh.positions.buffer, mesh.normals.buffer, mesh.texCoords.buffer, mesh.indices.buffer];
+    if (mesh.colors) transfers.push(mesh.colors.buffer);
+    return transfers;
 }
 
 /** Area-weighted per-output-vertex normals derived from the triangles. */

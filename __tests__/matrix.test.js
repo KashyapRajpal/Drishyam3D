@@ -1,4 +1,4 @@
-import { composeTRSMatrix, createIdentityMatrix, multiplyMatrices, createPerspectiveMatrix, translateMatrix, rotateMatrix, createLookAtMatrix, invertMatrix, transformPoint, transformDirection } from '../scripts/engine/matrix.js';
+import { composeTRSMatrix, createIdentityMatrix, matrixEquals, multiplyMatrices, multiplyMatricesInto, createPerspectiveMatrix, translateMatrix, rotateMatrix, createLookAtMatrix, invertMatrix, transformPoint, transformDirection } from '../scripts/engine/matrix.js';
 
 describe('Matrix Functions', () => {
   test('createIdentityMatrix should return an identity matrix', () => {
@@ -118,5 +118,99 @@ describe('Matrix Functions', () => {
     expect(point[0]).toBeCloseTo(7);
     expect(point[1]).toBeCloseTo(2);
     expect(point[2]).toBeCloseTo(4);
+  });
+});
+
+function seededMatrix(seed, asFloat64) {
+  let state = seed;
+  const values = Array.from({ length: 16 }, () => {
+    state = (state * 1103515245 + 12345) % 2147483648;
+    return (state / 2147483648) * 20 - 10;
+  });
+  return asFloat64 ? values : new Float32Array(values);
+}
+
+describe('multiplyMatricesInto', () => {
+  test('writes the same bits as multiplyMatrices for float32 and float64 inputs', () => {
+    for (let seed = 1; seed <= 20; seed++) {
+      const a = seededMatrix(seed, seed % 2 === 0);
+      const b = seededMatrix(seed + 100, seed % 3 === 0);
+      const out = new Float32Array(16);
+      expect(multiplyMatricesInto(out, a, b)).toBe(out);
+      expect(out).toEqual(multiplyMatrices(a, b));
+    }
+  });
+
+  test('writes into a view of a larger buffer without touching its neighbours', () => {
+    const big = new Float32Array(32).fill(-7);
+    const view = big.subarray(16, 32);
+    const a = seededMatrix(3, false);
+    const b = seededMatrix(4, false);
+    multiplyMatricesInto(view, a, b);
+    expect(view).toEqual(multiplyMatrices(a, b));
+    expect([...big.subarray(0, 16)].every((value) => value === -7)).toBe(true);
+  });
+});
+
+/** Old unrolled loop order, written per element: left-to-right sum over k, stored into Float32Array. */
+function referenceMultiply(a, b) {
+  const out = new Float32Array(16);
+  for (let c = 0; c < 4; c++) {
+    for (let r = 0; r < 4; r++) {
+      let sum = b[c * 4] * a[r];
+      for (let k = 1; k < 4; k++) sum = sum + b[c * 4 + k] * a[k * 4 + r];
+      out[c * 4 + r] = sum;
+    }
+  }
+  return out;
+}
+
+function bitsOf(matrix) {
+  return [...new Uint32Array(Float32Array.from(matrix).buffer)];
+}
+
+describe('multiplyMatrices reference equality', () => {
+  test('matches the element-by-element reference bit for bit on random matrices', () => {
+    for (let seed = 1; seed <= 25; seed++) {
+      const a = seededMatrix(seed * 7, false);
+      const b = seededMatrix(seed * 13 + 5, seed % 2 === 0);
+      expect(bitsOf(multiplyMatrices(a, b))).toEqual(bitsOf(referenceMultiply(a, b)));
+    }
+  });
+
+  test('still returns a Float32Array', () => {
+    const result = multiplyMatrices(seededMatrix(1, true), seededMatrix(2, true));
+    expect(result).toBeInstanceOf(Float32Array);
+    expect(result).toHaveLength(16);
+  });
+});
+
+describe('matrixEquals', () => {
+  test('is true for identical contents in a Float32Array and a plain array', () => {
+    expect(matrixEquals(createIdentityMatrix(), [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])).toBe(true);
+  });
+
+  test('detects a single differing element', () => {
+    for (let i = 0; i < 16; i++) {
+      const a = seededMatrix(9, false);
+      const b = Float32Array.from(a);
+      b[i] += 1;
+      expect(matrixEquals(a, b)).toBe(false);
+    }
+  });
+
+  test('distinguishes -0 from +0 (SameValue), so a sign flip of zero counts as a change', () => {
+    const a = createIdentityMatrix();
+    const b = Float32Array.from(a);
+    b[1] = -0;
+    expect(matrixEquals(a, b)).toBe(false);
+    expect(matrixEquals(b, Float32Array.from(b))).toBe(true);
+  });
+
+  test('treats NaN as equal to NaN', () => {
+    const a = new Float32Array(16).fill(NaN);
+    expect(matrixEquals(a, new Float32Array(16).fill(NaN))).toBe(true);
+    const b = new Float32Array(16);
+    expect(matrixEquals(a, b)).toBe(false);
   });
 });

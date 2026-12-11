@@ -4,7 +4,8 @@
  * @license MIT
  */
 import { Renderer } from './renderer.js';
-import { createIdentityMatrix, multiplyMatrices } from '../matrix.js';
+import { createIdentityMatrix, multiplyMatricesInto } from '../matrix.js';
+import { createUniformMirror, flushUniformMirror } from './uniform-mirror.js';
 import {
     MATRIX_UNIFORM_SIZE,
     MATERIAL_UNIFORM_SIZE,
@@ -17,6 +18,7 @@ import {
 
 const LEGACY_UNTEXTURED_COLOR = Object.freeze([0.5, 0.5, 1, 1]);
 const WHITE = Object.freeze([1, 1, 1, 1]);
+const IDENTITY_MATRIX = createIdentityMatrix();
 const legacyPrimitiveLists = new WeakMap();
 
 /**
@@ -57,6 +59,7 @@ export class MeshRenderer extends Renderer {
         this.sampler = null;
         this.defaultTexture = null;
         this.depthTexture = null;
+        this.depthView = null;
         this.depthWidth = 0;
         this.depthHeight = 0;
         this.drawableStates = new WeakMap();
@@ -95,14 +98,22 @@ export class MeshRenderer extends Renderer {
             drawable,
             primitives,
             released: false,
-            primitiveStates: primitives.map(() => ({
-                matrixBuffer: createUniformBuffer(this.device, MATRIX_UNIFORM_SIZE),
-                materialBuffer: createUniformBuffer(this.device, MATERIAL_UNIFORM_SIZE),
-                matrixData: new Float32Array(32),
-                materialData: new Float32Array(8),
-                bindGroup: null,
-                boundTexture: null,
-            })),
+            primitiveStates: primitives.map(() => {
+                const matrixBuffer = createUniformBuffer(this.device, MATRIX_UNIFORM_SIZE);
+                const materialBuffer = createUniformBuffer(this.device, MATERIAL_UNIFORM_SIZE);
+                const matrixData = new Float32Array(32);
+                return {
+                    matrixBuffer,
+                    materialBuffer,
+                    matrixData,
+                    // Views into matrixData, so the multiplies write straight into the upload.
+                    modelViewMatrix: matrixData.subarray(16, 32),
+                    effectiveWorld: new Float32Array(16),
+                    material: createUniformMirror(materialBuffer, MATERIAL_UNIFORM_SIZE),
+                    bindGroup: null,
+                    boundTexture: null,
+                };
+            }),
         };
         this.drawableStates.set(drawable, state);
         this.liveStates.add(state);
@@ -129,25 +140,31 @@ export class MeshRenderer extends Renderer {
         if (this.depthTexture && this.depthWidth === width && this.depthHeight === height) return;
         destroyOnce(this.depthTexture, this.destroyedResources);
         this.depthTexture = createDepthTexture(this.device, width, height);
+        this.depthView = this.depthTexture.createView();
         this.depthWidth = width;
         this.depthHeight = height;
     }
 
+    /** Depth of the last recorded frame (sampleable as texture_depth_2d), or null. */
+    getDepthView() {
+        return this.depthView;
+    }
+
     _updatePrimitiveState(frame, primitive, primitiveState) {
-        const userModel = frame.sceneState.modelViewMatrix || createIdentityMatrix();
-        const instanceWorld = primitive.worldMatrix || createIdentityMatrix();
-        const effectiveWorld = multiplyMatrices(userModel, instanceWorld);
-        const modelViewMatrix = multiplyMatrices(frame.viewMatrix, effectiveWorld);
+        const userModel = frame.sceneState.modelViewMatrix || IDENTITY_MATRIX;
+        const instanceWorld = primitive.worldMatrix || IDENTITY_MATRIX;
+        multiplyMatricesInto(primitiveState.effectiveWorld, userModel, instanceWorld);
+        multiplyMatricesInto(primitiveState.modelViewMatrix, frame.viewMatrix, primitiveState.effectiveWorld);
         primitiveState.matrixData.set(frame.projectionMatrix, 0);
-        primitiveState.matrixData.set(modelViewMatrix, 16);
         frame.device.queue.writeBuffer(primitiveState.matrixBuffer, 0, primitiveState.matrixData);
 
         const hasTexture = primitive.texture ? 1 : 0;
         const baseColor = primitive.material?.baseColor || (hasTexture ? WHITE : LEGACY_UNTEXTURED_COLOR);
-        primitiveState.materialData.fill(0);
-        primitiveState.materialData.set(baseColor, 0);
-        new Uint32Array(primitiveState.materialData.buffer)[4] = hasTexture;
-        frame.device.queue.writeBuffer(primitiveState.materialBuffer, 0, primitiveState.materialData);
+        const material = primitiveState.material;
+        material.data.fill(0);
+        material.data.set(baseColor, 0);
+        material.words[4] = hasTexture;
+        flushUniformMirror(frame.device.queue, material);
 
         const texture = primitive.texture || this.defaultTexture;
         if (!primitiveState.bindGroup || primitiveState.boundTexture !== texture) {
@@ -179,7 +196,7 @@ export class MeshRenderer extends Renderer {
                 storeOp: 'store',
             }],
             depthStencilAttachment: {
-                view: this.depthTexture.createView(),
+                view: this.depthView,
                 depthClearValue: 1,
                 depthLoadOp: 'clear',
                 depthStoreOp: 'store',
@@ -220,6 +237,7 @@ export class MeshRenderer extends Renderer {
         destroyOnce(this.depthTexture, this.destroyedResources);
         destroyOnce(this.defaultTexture, this.destroyedResources);
         this.depthTexture = null;
+        this.depthView = null;
         this.defaultTexture = null;
     }
 }

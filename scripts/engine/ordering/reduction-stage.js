@@ -38,6 +38,11 @@ export class ReductionStage {
         return null;
     }
 
+    /** Splats drawn after this reduction, for the stats overlay; -1 when not culling. */
+    get visibleCount() {
+        return -1;
+    }
+
     /** Free per-drawable resources. */
     releaseDrawable(_drawable) {}
 

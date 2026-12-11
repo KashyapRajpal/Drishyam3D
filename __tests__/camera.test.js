@@ -64,4 +64,35 @@ describe('Camera', () => {
     expect(mockCanvas.removeEventListener).toHaveBeenCalledWith('mousedown', second.boundHandlers.mousedown);
     expect(mockCanvas.removeEventListener).toHaveBeenCalledWith('wheel', second.boundHandlers.wheel);
   });
+
+  test('reset restores the default orbit after user interaction', () => {
+    camera.target = [3, 2, 1];
+    camera.up = [0, 0, 1];
+    camera.minZoom = 0.01;
+    camera.maxZoom = 2;
+    camera.setPose(0.7, 2.1, 1.5);
+
+    camera.reset();
+
+    expect(camera.target).toEqual([0, 0, 0]);
+    expect(camera.up).toEqual([0, 1, 0]);
+    expect(camera.rotation).toEqual({ x: 0, y: 0 });
+    expect(camera.zoom).toBe(5);
+    expect(camera.minZoom).toBe(1);
+    expect(camera.maxZoom).toBe(20);
+    expect(camera.getPosition()).toEqual([0, 0, 5]);
+  });
+
+  test('resetScene loads a cube and resets the camera', async () => {
+    const { resetScene } = await import('../scripts/engine/scene-ops.js');
+    const cube = { kind: 'cube' };
+    const engine = { scene: { loadGeometry: jest.fn() }, camera };
+    camera.setPose(1, 1, 8);
+
+    await resetScene({ engine, geometryFactory: { createCube: () => cube } });
+
+    expect(engine.scene.loadGeometry).toHaveBeenCalledWith(cube);
+    expect(camera.rotation).toEqual({ x: 0, y: 0 });
+    expect(camera.zoom).toBe(5);
+  });
 });

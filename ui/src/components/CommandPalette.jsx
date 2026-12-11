@@ -6,11 +6,11 @@ export function CommandPalette({ isOpen, onClose, actions }) {
   const inputRef = useRef(null)
 
   useEffect(() => {
-    if (isOpen) {
-      setQuery('')
-      setSelectedIndex(0)
-      setTimeout(() => inputRef.current?.focus(), 50)
-    }
+    if (!isOpen) return
+    setQuery('')
+    setSelectedIndex(0)
+    const focusTimer = setTimeout(() => inputRef.current?.focus(), 50)
+    return () => clearTimeout(focusTimer)
   }, [isOpen])
 
   const filteredActions = actions.filter((action) =>
@@ -21,6 +21,11 @@ export function CommandPalette({ isOpen, onClose, actions }) {
   useEffect(() => {
     setSelectedIndex(0)
   }, [query])
+
+  // The list can shrink under the selection (typing, or actions changing): keep it on a real row.
+  useEffect(() => {
+    setSelectedIndex((prev) => Math.min(prev, Math.max(filteredActions.length - 1, 0)))
+  }, [filteredActions.length])
 
   const handleKeyDown = (e) => {
     if (e.key === 'Escape') {
@@ -33,8 +38,9 @@ export function CommandPalette({ isOpen, onClose, actions }) {
       setSelectedIndex((prev) => (filteredActions.length ? (prev - 1 + filteredActions.length) % filteredActions.length : 0))
     } else if (e.key === 'Enter') {
       e.preventDefault()
-      if (filteredActions[selectedIndex]) {
-        filteredActions[selectedIndex].run()
+      const action = filteredActions[selectedIndex]
+      if (action) {
+        action.run()
         onClose()
       }
     }
@@ -43,7 +49,7 @@ export function CommandPalette({ isOpen, onClose, actions }) {
   if (!isOpen) return null
 
   return (
-    <div className="command-palette-backdrop" onClick={onClose}>
+    <div className="command-palette-backdrop" onClick={() => onClose()}>
       <div className="command-palette-modal" onClick={(e) => e.stopPropagation()} onKeyDown={handleKeyDown}>
         <div className="command-palette-header">
           <span className="search-icon">🔍</span>

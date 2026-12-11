@@ -222,36 +222,39 @@ export function createLookAtMatrix(eye, target, up) {
     ]);
 }
 
-export function multiplyMatrices(a, b) {
+/**
+ * `out = a * b` for column-major 4x4 matrices, written in place. `out` must not
+ * alias `a` or `b`. Returns `out`.
+ */
+export function multiplyMatricesInto(out, a, b) {
     const a00 = a[0], a01 = a[1], a02 = a[2], a03 = a[3];
     const a10 = a[4], a11 = a[5], a12 = a[6], a13 = a[7];
     const a20 = a[8], a21 = a[9], a22 = a[10], a23 = a[11];
     const a30 = a[12], a31 = a[13], a32 = a[14], a33 = a[15];
-
-    let b0  = b[0], b1 = b[1], b2 = b[2], b3 = b[3];
-    const out = new Float32Array(16);
-    out[0] = b0*a00 + b1*a10 + b2*a20 + b3*a30;
-    out[1] = b0*a01 + b1*a11 + b2*a21 + b3*a31;
-    out[2] = b0*a02 + b1*a12 + b2*a22 + b3*a32;
-    out[3] = b0*a03 + b1*a13 + b2*a23 + b3*a33;
-
-    b0 = b[4]; b1 = b[5]; b2 = b[6]; b3 = b[7];
-    out[4] = b0*a00 + b1*a10 + b2*a20 + b3*a30;
-    out[5] = b0*a01 + b1*a11 + b2*a21 + b3*a31;
-    out[6] = b0*a02 + b1*a12 + b2*a22 + b3*a32;
-    out[7] = b0*a03 + b1*a13 + b2*a23 + b3*a33;
-
-    b0 = b[8]; b1 = b[9]; b2 = b[10]; b3 = b[11];
-    out[8] = b0*a00 + b1*a10 + b2*a20 + b3*a30;
-    out[9] = b0*a01 + b1*a11 + b2*a21 + b3*a31;
-    out[10] = b0*a02 + b1*a12 + b2*a22 + b3*a32;
-    out[11] = b0*a03 + b1*a13 + b2*a23 + b3*a33;
-
-    b0 = b[12]; b1 = b[13]; b2 = b[14]; b3 = b[15];
-    out[12] = b0*a00 + b1*a10 + b2*a20 + b3*a30;
-    out[13] = b0*a01 + b1*a11 + b2*a21 + b3*a31;
-    out[14] = b0*a02 + b1*a12 + b2*a22 + b3*a32;
-    out[15] = b0*a03 + b1*a13 + b2*a23 + b3*a33;
-
+    for (let c = 0; c < 16; c += 4) {
+        const b0 = b[c], b1 = b[c + 1], b2 = b[c + 2], b3 = b[c + 3];
+        out[c] = b0 * a00 + b1 * a10 + b2 * a20 + b3 * a30;
+        out[c + 1] = b0 * a01 + b1 * a11 + b2 * a21 + b3 * a31;
+        out[c + 2] = b0 * a02 + b1 * a12 + b2 * a22 + b3 * a32;
+        out[c + 3] = b0 * a03 + b1 * a13 + b2 * a23 + b3 * a33;
+    }
     return out;
+}
+
+/** `a * b` as a new Float32Array. Bit-identical to multiplyMatricesInto. */
+export function multiplyMatrices(a, b) {
+    return multiplyMatricesInto(new Float32Array(16), a, b);
+}
+
+/**
+ * Element-wise SameValue equality (Object.is) of two 4x4 matrices: NaN matches
+ * NaN, and -0 differs from +0. Callers use it to skip work when a matrix is
+ * unchanged, and ±0 can change downstream bits (e.g. radix sort keys), so a
+ * "changed" answer for a sign flip of zero is the safe one.
+ */
+export function matrixEquals(a, b) {
+    for (let i = 0; i < 16; i += 1) {
+        if (!Object.is(a[i], b[i])) return false;
+    }
+    return true;
 }

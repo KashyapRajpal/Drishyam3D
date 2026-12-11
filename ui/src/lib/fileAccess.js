@@ -3,6 +3,41 @@
  * Supports File System Access API (showOpenFilePicker / showSaveFilePicker) with input/blob fallback.
  */
 
+/**
+ * Opens a hidden <input type="file"> and resolves with the chosen files, or []
+ * when the dialog is dismissed. There is no cancel event on file inputs, so a
+ * window refocus without a change event (after a short grace period) is
+ * treated as a cancel.
+ */
+export function pickFilesViaInput({ accept, multiple = false }) {
+  return new Promise((resolve) => {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.accept = accept
+    if (multiple) input.multiple = true
+    let resolved = false
+
+    const handleFocus = () => {
+      setTimeout(() => {
+        if (!resolved) {
+          resolved = true
+          window.removeEventListener('focus', handleFocus)
+          resolve([])
+        }
+      }, 500)
+    }
+
+    input.onchange = () => {
+      resolved = true
+      window.removeEventListener('focus', handleFocus)
+      resolve(Array.from(input.files || []))
+    }
+
+    window.addEventListener('focus', handleFocus, { once: true })
+    input.click()
+  })
+}
+
 export async function openTextFile() {
   if (typeof window !== 'undefined' && typeof window.showOpenFilePicker === 'function') {
     try {
@@ -29,41 +64,10 @@ export async function openTextFile() {
   }
 
   // Fallback for browsers without File System Access API or on picker failure
-  return new Promise((resolve, reject) => {
-    const input = document.createElement('input')
-    input.type = 'file'
-    input.accept = '.wgsl,.glsl,.vert,.frag,.effect,.txt,.js,.mjs,text/javascript,text/plain'
-    let resolved = false
-
-    const handleFocus = () => {
-      setTimeout(() => {
-        if (!resolved) {
-          resolved = true
-          window.removeEventListener('focus', handleFocus)
-          resolve(null)
-        }
-      }, 500)
-    }
-
-    input.onchange = async () => {
-      resolved = true
-      window.removeEventListener('focus', handleFocus)
-      if (!input.files || input.files.length === 0) {
-        resolve(null)
-        return
-      }
-      const file = input.files[0]
-      try {
-        const text = await file.text()
-        resolve({ name: file.name, text, handle: null })
-      } catch (e) {
-        reject(e)
-      }
-    }
-
-    window.addEventListener('focus', handleFocus, { once: true })
-    input.click()
-  })
+  const [file] = await pickFilesViaInput({ accept: '.wgsl,.glsl,.vert,.frag,.effect,.txt,.js,.mjs,text/javascript,text/plain' })
+  if (!file) return null
+  const text = await file.text()
+  return { name: file.name, text, handle: null }
 }
 
 export async function saveTextFile(handle, text, defaultName = 'shader.wgsl') {

@@ -24,11 +24,15 @@ export function generateVertexNormals(positions, indices) {
         const nx = aby * acz - abz * acy;
         const ny = abz * acx - abx * acz;
         const nz = abx * acy - aby * acx;
-        for (const offset of [a, b, c]) {
-            normals[offset] += nx;
-            normals[offset + 1] += ny;
-            normals[offset + 2] += nz;
-        }
+        normals[a] += nx;
+        normals[a + 1] += ny;
+        normals[a + 2] += nz;
+        normals[b] += nx;
+        normals[b + 1] += ny;
+        normals[b + 2] += nz;
+        normals[c] += nx;
+        normals[c + 1] += ny;
+        normals[c + 2] += nz;
     }
     for (let vertex = 0; vertex < vertexCount; vertex += 1) {
         const offset = vertex * 3;

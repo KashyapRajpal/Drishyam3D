@@ -1,19 +1,26 @@
 import React, { useState, useEffect, useRef } from 'react'
+import { splatOptionDisabledReason, SPLAT_DEBUG_LABELS } from '../scene-features.js'
+import { GPU_PREFERENCE_LABELS } from '../lib/gpuPreference.js'
+import { SABERCAT_URL } from '../lib/externalLinks.js'
+import { RelightControls } from './RelightControls.jsx'
 
 export function TopMenuBar({
   backend,
   setBackend,
+  powerPreference,
+  setPowerPreference,
   uiMode,
   setUiMode,
   textured,
   setTextured,
   currentShape,
+  sceneFeatures,
   onSelectShape,
   splatLoaded,
+  relight,
+  onChangeRelight,
   splatDebug,
   setSplatDebug,
-  splatSort,
-  setSplatSort,
   splatReduction,
   setSplatReduction,
   splatRenderMode,
@@ -24,6 +31,8 @@ export function TopMenuBar({
   setFlipSplatY,
   showStats,
   setShowStats,
+  showEffects,
+  onToggleEffects,
   showExplorer,
   setShowExplorer,
   showEditorPanel,
@@ -103,7 +112,8 @@ export function TopMenuBar({
           )}
         </div>
 
-        {/* EXAMPLES MENU */}
+        {/* EXAMPLES MENU — hidden while a user asset is loaded */}
+        {sceneFeatures.showExamples && (
         <div className="menu-container">
           <button
             type="button"
@@ -138,8 +148,10 @@ export function TopMenuBar({
             </div>
           )}
         </div>
+        )}
 
-        {/* SHAPES MENU */}
+        {/* SHAPES MENU — hidden while a user asset is loaded */}
+        {sceneFeatures.showShapes && (
         <div className="menu-container">
           <button
             type="button"
@@ -171,6 +183,7 @@ export function TopMenuBar({
             </div>
           )}
         </div>
+        )}
 
         {/* RENDER ENGINE MENU */}
         <div className="menu-container">
@@ -184,31 +197,48 @@ export function TopMenuBar({
           {activeMenu === 'render' && (
             <div className="dropdown-content wider-dropdown">
               <div className="menu-section-header">Backend</div>
-              <a
-                href="#"
-                className={backend === 'webgpu' && renderMode === 'raster' ? 'active-item' : ''}
-                onClick={(e) => { e.preventDefault(); setBackend('webgpu'); setActiveMenu(null) }}
-              >
-                ⚡ WebGPU Backend
-              </a>
-              <a
-                href="#"
-                className={backend === 'webgl' && renderMode === 'raster' ? 'active-item' : ''}
-                onClick={(e) => { e.preventDefault(); setBackend('webgl'); setActiveMenu(null) }}
-              >
-                🌐 WebGL Backend
-              </a>
+              {sceneFeatures.backends.includes('webgpu') && (
+                <a
+                  href="#"
+                  className={backend === 'webgpu' && renderMode === 'raster' ? 'active-item' : ''}
+                  onClick={(e) => { e.preventDefault(); setBackend('webgpu'); setActiveMenu(null) }}
+                >
+                  ⚡ WebGPU Backend
+                </a>
+              )}
+              {sceneFeatures.backends.includes('webgl') && (
+                <a
+                  href="#"
+                  className={backend === 'webgl' && renderMode === 'raster' ? 'active-item' : ''}
+                  onClick={(e) => { e.preventDefault(); setBackend('webgl'); setActiveMenu(null) }}
+                >
+                  🌐 WebGL Backend
+                </a>
+              )}
 
-              {splatLoaded && (
+              {sceneFeatures.gpuPreferences.length > 0 && (
                 <>
                   <div className="menu-separator" />
-                  <div className="menu-section-header">Splat Ordering & Culling</div>
+                  <div className="menu-section-header">GPU Adapter</div>
+                  {sceneFeatures.gpuPreferences.map((pref) => (
+                    <a
+                      key={pref}
+                      href="#"
+                      className={powerPreference === pref ? 'active-item' : ''}
+                      onClick={(e) => { e.preventDefault(); setPowerPreference(pref); setActiveMenu(null) }}
+                    >
+                      {GPU_PREFERENCE_LABELS[pref]}
+                    </a>
+                  ))}
+                </>
+              )}
+
+              {sceneFeatures.showSplatControls && (
+                <>
+                  <div className="menu-separator" />
+                  <div className="menu-section-header">Splat Culling & Renderer</div>
                   {[
-                    { axis: 'Sort', value: splatSort, set: setSplatSort, opts: [
-                        { k: 'bitonic', l: 'Bitonic' },
-                        { k: 'radix', l: 'Radix' },
-                    ] },
-                    { axis: 'Reduction', value: splatReduction, set: setSplatReduction, opts: [
+                    { axis: 'Reduction', option: 'reduction', value: splatReduction, set: setSplatReduction, opts: [
                         { k: 'none', l: 'None' },
                         { k: 'culled', l: 'Culled' },
                         { k: 'coarse', l: 'Coarse', soon: true },
@@ -218,12 +248,14 @@ export function TopMenuBar({
                         { k: 'instanced', l: 'Instanced' },
                         { k: 'tile', l: 'Tile' },
                     ] },
-                  ].map((row) => (
-                    <div key={row.axis} className="splat-matrix-row">
+                  ].map((row) => {
+                    const rowDisabledReason = row.option ? splatOptionDisabledReason(sceneFeatures, row.option) : null
+                    return (
+                    <div key={row.axis} className="splat-matrix-row" title={rowDisabledReason || undefined}>
                       <span className="splat-matrix-axis">{row.axis}</span>
                       <div className="splat-matrix-options">
-                        {row.opts.map((o) => o.soon ? (
-                          <span key={o.k} title="Coming soon" className="splat-matrix-btn disabled">{o.l}</span>
+                        {row.opts.map((o) => (o.soon || rowDisabledReason) ? (
+                          <span key={o.k} title={rowDisabledReason || 'Coming soon'} className="splat-matrix-btn disabled">{o.l}</span>
                         ) : (
                           <button
                             key={o.k}
@@ -234,7 +266,8 @@ export function TopMenuBar({
                         ))}
                       </div>
                     </div>
-                  ))}
+                    )
+                  })}
 
                   <div className="menu-separator" />
                   <div className="menu-section-header">Spherical Harmonics (SH)</div>
@@ -266,27 +299,25 @@ export function TopMenuBar({
 
                   <div className="menu-separator" />
                   <div className="menu-section-header">Splat Debug</div>
-                  <a
-                    href="#"
-                    className={splatDebug === 'off' ? 'active-item' : ''}
-                    onClick={(e) => { e.preventDefault(); setSplatDebug('off'); setActiveMenu(null) }}
-                  >
-                    Off (Full Splats)
-                  </a>
-                  <a
-                    href="#"
-                    className={splatDebug === 'points' ? 'active-item' : ''}
-                    onClick={(e) => { e.preventDefault(); setSplatDebug('points'); setActiveMenu(null) }}
-                  >
-                    Points (Centers)
-                  </a>
-                  <a
-                    href="#"
-                    className={splatDebug === 'points-sorted' ? 'active-item' : ''}
-                    onClick={(e) => { e.preventDefault(); setSplatDebug('points-sorted'); setActiveMenu(null) }}
-                  >
-                    Points (Sorted Depth)
-                  </a>
+                  {/* Only the active renderer's own debug views are listed. */}
+                  {sceneFeatures.splatDebugModes.map((mode) => (
+                    <a
+                      key={mode}
+                      href="#"
+                      className={splatDebug === mode ? 'active-item' : ''}
+                      onClick={(e) => { e.preventDefault(); setSplatDebug(mode); setActiveMenu(null) }}
+                    >
+                      {SPLAT_DEBUG_LABELS[mode]}
+                    </a>
+                  ))}
+                </>
+              )}
+
+              {sceneFeatures.relight && (
+                <>
+                  <div className="menu-separator" />
+                  <div className="menu-section-header">Relight (Approximate)</div>
+                  <RelightControls relight={relight} onChange={onChangeRelight} />
                 </>
               )}
 
@@ -320,6 +351,11 @@ export function TopMenuBar({
               <a href="#" onClick={(e) => { e.preventDefault(); setShowStats(!showStats) }}>
                 {showStats ? '☑️ Performance Stats HUD' : '☐ Performance Stats HUD'}
               </a>
+              {sceneFeatures.postEffects.length > 0 && (
+                <a href="#" onClick={(e) => { e.preventDefault(); onToggleEffects() }}>
+                  {showEffects ? '☑️ Post-Processing Effects' : '☐ Post-Processing Effects'}
+                </a>
+              )}
               <div className="menu-separator" />
               <a href="#" onClick={(e) => { e.preventDefault(); setUiMode('view'); setActiveMenu(null) }}>
                 👁️ Switch to Minimal View Mode
@@ -344,6 +380,15 @@ export function TopMenuBar({
               </a>
               <a href="#" onClick={(e) => { e.preventDefault(); onOpenShortcutsModal(); setActiveMenu(null) }}>
                 ⌨️ Keyboard Shortcuts
+              </a>
+              <div className="menu-separator" />
+              <a
+                href={SABERCAT_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => setActiveMenu(null)}
+              >
+                🐾 Try Sabercat — native C++/Vulkan splat renderer (Windows)
               </a>
             </div>
           )}

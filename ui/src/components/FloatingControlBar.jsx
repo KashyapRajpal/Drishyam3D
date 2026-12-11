@@ -1,11 +1,16 @@
 import React, { useState, useRef, useEffect } from 'react'
+import { isProgressiveRenderMode } from '../scene-features.js'
+import { formatSppProgress, isSppDone } from '../lib/sppProgress.js'
+import { RelightControls } from './RelightControls.jsx'
 
 export function FloatingControlBar({
   uiMode,
   setUiMode,
   backend,
   setBackend,
-  splatLoaded,
+  sceneFeatures,
+  relight,
+  onChangeRelight,
   splatDebug,
   setSplatDebug,
   showStats,
@@ -23,11 +28,16 @@ export function FloatingControlBar({
 }) {
   const [isModeDropdownOpen, setIsModeDropdownOpen] = useState(false)
   const modeMenuRef = useRef(null)
+  const [isRelightOpen, setIsRelightOpen] = useState(false)
+  const relightMenuRef = useRef(null)
 
   useEffect(() => {
     const handleClickOutside = (e) => {
       if (modeMenuRef.current && !modeMenuRef.current.contains(e.target)) {
         setIsModeDropdownOpen(false)
+      }
+      if (relightMenuRef.current && !relightMenuRef.current.contains(e.target)) {
+        setIsRelightOpen(false)
       }
     }
     document.addEventListener('mousedown', handleClickOutside)
@@ -41,7 +51,10 @@ export function FloatingControlBar({
     'hybrid-shadows': '📦 Hybrid Shadows',
   }
 
-  const isProgressive = renderMode === 'raytrace-cpu' || renderMode === 'raytrace-gpu'
+  const isProgressive = isProgressiveRenderMode(renderMode)
+  const canSwitchBackend = sceneFeatures.backends.length > 1
+  const hasModeChoice = sceneFeatures.renderModes.length > 1
+  const offersMode = (mode) => sceneFeatures.renderModes.includes(mode)
 
   return (
     <div className="floating-control-bar glass-panel">
@@ -61,14 +74,16 @@ export function FloatingControlBar({
       <button
         type="button"
         className={`floating-badge ${backend === 'webgpu' ? 'webgpu-active' : ''}`}
-        title="Toggle Render Backend (WebGPU / WebGL)"
+        title={canSwitchBackend ? 'Toggle Render Backend (WebGPU / WebGL)' : 'This asset requires WebGPU'}
+        disabled={!canSwitchBackend}
         onClick={() => setBackend((b) => (b === 'webgpu' ? 'webgl' : 'webgpu'))}
       >
         <span className="badge-icon">⚡</span>
         <span>{backend.toUpperCase()}</span>
       </button>
 
-      {/* Render Mode & Ray Tracing Selector */}
+      {/* Render Mode & Ray Tracing Selector — hidden when raster is the only option */}
+      {hasModeChoice && (
       <div className="floating-mode-container" ref={modeMenuRef}>
         <button
           type="button"
@@ -84,61 +99,73 @@ export function FloatingControlBar({
         {isModeDropdownOpen && (
           <div className="floating-mode-dropdown glass-hud">
             <div className="dropdown-section-title">RENDER & RAY TRACING</div>
-            <button
-              type="button"
-              className={`dropdown-mode-item ${renderMode === 'raster' ? 'active' : ''}`}
-              onClick={() => {
-                setRenderMode('raster')
-                setIsModeDropdownOpen(false)
-              }}
-            >
-              <div className="item-title">🖥️ Standard Raster</div>
-              <div className="item-desc">Hardware triangle rasterization & splat rendering</div>
-            </button>
+            {offersMode('raster') && (
+              <button
+                type="button"
+                className={`dropdown-mode-item ${renderMode === 'raster' ? 'active' : ''}`}
+                onClick={() => {
+                  setRenderMode('raster')
+                  setIsModeDropdownOpen(false)
+                }}
+              >
+                <div className="item-title">🖥️ Standard Raster</div>
+                <div className="item-desc">Hardware triangle rasterization & splat rendering</div>
+              </button>
+            )}
 
-            <button
-              type="button"
-              className={`dropdown-mode-item ${renderMode === 'raytrace-cpu' ? 'active' : ''}`}
-              onClick={() => {
-                setRenderMode('raytrace-cpu')
-                setIsModeDropdownOpen(false)
-              }}
-            >
-              <div className="item-title">🏛️ CPU Path Tracing</div>
-              <div className="item-desc">Multi-threaded software raytracer with Cornell Box</div>
-            </button>
+            {offersMode('raytrace-cpu') && (
+              <button
+                type="button"
+                className={`dropdown-mode-item ${renderMode === 'raytrace-cpu' ? 'active' : ''}`}
+                onClick={() => {
+                  setRenderMode('raytrace-cpu')
+                  setIsModeDropdownOpen(false)
+                }}
+              >
+                <div className="item-title">🏛️ CPU Path Tracing</div>
+                <div className="item-desc">Multi-threaded software raytracer with Cornell Box</div>
+              </button>
+            )}
 
-            <button
-              type="button"
-              className={`dropdown-mode-item ${renderMode === 'raytrace-gpu' ? 'active' : ''}`}
-              onClick={() => {
-                setRenderMode('raytrace-gpu')
-                setIsModeDropdownOpen(false)
-              }}
-            >
-              <div className="item-title">⚡ GPU Path Tracing (WebGPU)</div>
-              <div className="item-desc">Compute shader BVH traversal with global illumination</div>
-            </button>
+            {offersMode('raytrace-gpu') && (
+              <button
+                type="button"
+                className={`dropdown-mode-item ${renderMode === 'raytrace-gpu' ? 'active' : ''}`}
+                onClick={() => {
+                  setRenderMode('raytrace-gpu')
+                  setIsModeDropdownOpen(false)
+                }}
+              >
+                <div className="item-title">⚡ GPU Path Tracing (WebGPU)</div>
+                <div className="item-desc">Compute shader BVH traversal with global illumination</div>
+              </button>
+            )}
 
-            <button
-              type="button"
-              className={`dropdown-mode-item ${renderMode === 'hybrid-shadows' ? 'active' : ''}`}
-              onClick={() => {
-                setRenderMode('hybrid-shadows')
-                setIsModeDropdownOpen(false)
-              }}
-            >
-              <div className="item-title">📦 Hybrid Ray-Traced Shadows</div>
-              <div className="item-desc">Real-time G-buffer rasterization with ray-traced shadows</div>
-            </button>
+            {offersMode('hybrid-shadows') && (
+              <button
+                type="button"
+                className={`dropdown-mode-item ${renderMode === 'hybrid-shadows' ? 'active' : ''}`}
+                onClick={() => {
+                  setRenderMode('hybrid-shadows')
+                  setIsModeDropdownOpen(false)
+                }}
+              >
+                <div className="item-title">📦 Hybrid Ray-Traced Shadows</div>
+                <div className="item-desc">Real-time G-buffer rasterization with ray-traced shadows</div>
+              </button>
+            )}
           </div>
         )}
       </div>
+      )}
 
       {/* Progressive Path Tracing Controls */}
       {isProgressive && (
         <div className="floating-ray-status">
-          <span className="spp-badge">{stats?.spp || 0} SPP</span>
+          <span className="spp-badge">
+            {formatSppProgress(stats?.spp, stats?.sppCap)} SPP
+            {isSppDone(stats?.spp, stats?.sppCap) && ' · done'}
+          </span>
           {onTogglePause && (
             <button
               type="button"
@@ -153,19 +180,41 @@ export function FloatingControlBar({
       )}
 
       {/* Splat Debug Toggle */}
-      {splatLoaded && (
+      {sceneFeatures.showSplatControls && sceneFeatures.splatDebugModes.length > 1 && (
         <button
           type="button"
           className={`floating-button ${splatDebug !== 'off' ? 'active' : ''}`}
           title={`Splat Debug Mode: ${splatDebug}`}
           onClick={() => {
-            const next = splatDebug === 'off' ? 'points' : splatDebug === 'points' ? 'points-sorted' : 'off'
-            setSplatDebug(next)
+            // Cycle through the active renderer's own debug views.
+            const modes = sceneFeatures.splatDebugModes
+            setSplatDebug(modes[(modes.indexOf(splatDebug) + 1) % modes.length])
           }}
         >
           <span className="button-icon">🪄</span>
           <span>Debug: {splatDebug}</span>
         </button>
+      )}
+
+      {/* Relight (approximate, splats on WebGPU raster only) */}
+      {sceneFeatures.relight && (
+        <div className="floating-mode-container" ref={relightMenuRef}>
+          <button
+            type="button"
+            className={`floating-button ${relight.enabled || isRelightOpen ? 'active' : ''}`}
+            title="Approximate splat relighting"
+            onClick={() => setIsRelightOpen((v) => !v)}
+          >
+            <span className="button-icon">💡</span>
+            <span>Relight</span>
+          </button>
+          {isRelightOpen && (
+            <div className="floating-mode-dropdown relight-dropdown glass-hud">
+              <div className="dropdown-section-title">RELIGHT (APPROXIMATE)</div>
+              <RelightControls compact relight={relight} onChange={onChangeRelight} />
+            </div>
+          )}
+        </div>
       )}
 
       {/* Stats HUD Toggle */}

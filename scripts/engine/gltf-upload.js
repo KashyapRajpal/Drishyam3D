@@ -4,6 +4,20 @@ function isPowerOf2(value) {
     return (value & (value - 1)) === 0;
 }
 
+/**
+ * Ray-tracing sidecar for an uploaded drawable. `available` answers "can this be ray
+ * traced?" without building anything; reading `preparedRayScene` builds the copy on
+ * first access (memoized on the asset).
+ */
+function createRayTracingSidecar(asset, revisions = {}) {
+    return {
+        asset,
+        available: true,
+        ...revisions,
+        get preparedRayScene() { return asset.rayScene; },
+    };
+}
+
 function createWebGLBuffer(gl, target, data) {
     const buffer = gl.createBuffer();
     gl.bindBuffer(target, buffer);
@@ -59,7 +73,7 @@ export function uploadGltfWebGL(gl, asset) {
         vertexCount: indices.length,
         indexType,
         bounds: asset.bounds,
-        rayTracing: { asset, preparedRayScene: asset.rayScene },
+        rayTracing: createRayTracingSidecar(asset),
         _debug: {
             name: asset.sourceName,
             positionElementCount: asset.positions.length,
@@ -137,12 +151,10 @@ export function uploadGltfWebGPU(device, asset) {
         vertexCount: primitives.reduce((sum, primitive) => sum + primitive.indexCount, 0),
         indexFormat: first?.indexFormat ?? 'uint16',
         bounds: asset.bounds,
-        rayTracing: {
-            asset,
-            preparedRayScene: asset.rayScene,
+        rayTracing: createRayTracingSidecar(asset, {
             geometryRevision: asset.revisions?.geometryRevision ?? 0,
             instanceRevision: asset.revisions?.instanceRevision ?? 0,
-        },
+        }),
         _debug: {
             name: asset.sourceName,
             primitiveCount: primitives.length,

@@ -16,7 +16,12 @@ import { SplatRenderer } from './renderers/splat-renderer.js';
 import { SplatTileRenderer } from './renderers/splat-tile-renderer.js';
 import { RayTraceRenderer } from './renderers/raytrace-renderer.js';
 import { HybridShadowRenderer } from './renderers/hybrid-shadow-renderer.js';
+import { createRenderTargetTexture } from './webgpu-helpers.js';
 import { GpuTimer } from './gpu-timer.js';
+import { PostChain } from './post/post-chain.js';
+import { buildEffectCatalog, describeCatalog } from './post/effect-catalog.js';
+
+const IDENTITY_MATRIX = createIdentityMatrix();
 
 export function createWebGPUScene(device, context, format, canvas, camera) {
     let rasterDrawable = null;
@@ -25,13 +30,19 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
     let active = true; // Set to false permanently by destroy().
     let destroyed = false;
     let paused = false;
-    let then = 0;
+    // Timestamp of the last rendered frame; null until one has rendered since
+    // start/resume/mode switch, so the first delta is 0 rather than page-load time.
+    let then = null;
     let fpsAccum = 0, fpsCount = 0, displayFps = 0, displayMs = 0;
     let rafPending = false; // Guard against rAF loop accumulation
+    // Matrices of the last rendered frame, for screen-space overlays (getViewState).
+    let viewState = null;
+    let viewFrame = 0;
 
     // Real frame-time measurement (CPU) + per-pass GPU timing (timestamp queries).
     let lastFrameTime = 0;
-    const gpuTimer = new GpuTimer(device);
+    // The tile renderer times five passes (preprocess, bin, radix, ranges, composite).
+    const gpuTimer = new GpuTimer(device, 6);
 
     let userScript = { init: () => {}, update: () => {} };
     const sceneState = { modelRotation: 0.0, modelViewMatrix: null };
@@ -42,6 +53,17 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
     const splatTileRenderer = new SplatTileRenderer(device, format);
     const rayTraceRenderer = new RayTraceRenderer(device, format);
     const hybridShadowRenderer = new HybridShadowRenderer(device, format);
+    // Post-processing (raster mode only): scene renders into `postColor`, then
+    // the chain writes the swapchain. Absent/inactive => the original direct path.
+    const postChain = new PostChain(device, format);
+    let postCatalog = [];
+    let postColor = null;
+    let postColorView = null; // created once with postColor, not per frame
+    let postColorSize = [0, 0];
+    // Per-scene model matrix handed to the user script (reset in place each frame).
+    const modelMatrix = createIdentityMatrix();
+    // Perspective matrix, rebuilt only when its inputs change (see cachedProjection).
+    let projectionCache = null;
     let rayShaderReady = false;
     let hybridShadersReady = false;
     let hybridShadowReady = false;
@@ -64,14 +86,28 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
         return renderMode === 'raytrace-gpu' ? rayDrawable : rasterDrawable;
     }
 
+    /**
+     * Frees a raster drawable through every renderer that may hold state for it,
+     * not just the active one. Splats go through both splat renderers: the
+     * instanced one owns the drawable's storage/SH buffers and its sort buffers,
+     * so releasing only the active renderer (Tile) used to leak all of them.
+     */
+    function releaseRasterDrawable(drawable) {
+        const kind = drawable.kind ?? 'mesh';
+        if (kind === 'splat') {
+            splatTileRenderer.releaseDrawable(drawable);
+            splatRenderer.releaseDrawable(drawable);
+            return;
+        }
+        rendererFor(drawable, 'raster')?.releaseDrawable(drawable);
+        if (kind === 'mesh') hybridShadowRenderer.releaseDrawable(drawable);
+    }
+
     function setRasterDrawable(next) {
         if (next === rasterDrawable) return;
         const previous = rasterDrawable;
         rasterDrawable = next;
-        if (previous) {
-            rendererFor(previous, 'raster')?.releaseDrawable(previous);
-            if ((previous.kind ?? 'mesh') === 'mesh') hybridShadowRenderer.releaseDrawable(previous);
-        }
+        if (previous) releaseRasterDrawable(previous);
         if (renderMode !== 'raytrace-gpu') rendererFor(rasterDrawable, renderMode)?.prepare(rasterDrawable);
         forceUpdate({ reinitScript: true });
     }
@@ -103,6 +139,31 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
                 alphaMode: 'premultiplied',
             });
         }
+    }
+
+    function ensurePostColor(width, height) {
+        if (postColor && postColorSize[0] === width && postColorSize[1] === height) return;
+        postColor?.destroy();
+        postColor = createRenderTargetTexture(device, width, height, format);
+        postColorView = postColor.createView();
+        postColorSize = [width, height];
+    }
+
+    function releasePostColor() {
+        postColor?.destroy();
+        postColor = null;
+        postColorView = null;
+        postColorSize = [0, 0];
+    }
+
+    function cachedProjection(fieldOfView, aspect, zNear, zFar) {
+        const c = projectionCache;
+        if (c && c.fieldOfView === fieldOfView && c.aspect === aspect && c.zNear === zNear && c.zFar === zFar) {
+            return c.matrix;
+        }
+        const matrix = createPerspectiveMatrix(fieldOfView, aspect, zNear, zFar);
+        projectionCache = { fieldOfView, aspect, zNear, zFar, matrix };
+        return matrix;
     }
 
     function forceUpdate({ reinitScript = false } = {}) {
@@ -138,7 +199,9 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
         const frameStartTime = performance.now();
         gpuTimer.beginFrame();
         now *= 0.001;
-        const deltaTime = now - then;
+        // First frame since start/resume/mode switch: report 0, not the time since
+        // page load. The FPS block below skips non-positive deltas, so no sample either.
+        const deltaTime = then === null ? 0 : now - then;
         then = now;
 
         // Rolling FPS (update display every ~500ms).
@@ -174,23 +237,41 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
         const boundsRadius = current?.bounds?.radius ?? 0;
         const zFar = Math.max(100, (camera.zoom + boundsRadius) * 2 + 10);
         const zNear = Math.max(0.1, zFar / 1000);
-        const projectionMatrix = createPerspectiveMatrix(fieldOfView, aspect, zNear, zFar);
+        const projectionMatrix = cachedProjection(fieldOfView, aspect, zNear, zFar);
 
+        // Kept per frame: user scripts get `camera` and may write its target/zoom/
+        // rotation directly, without calling updateViewMatrix() themselves.
         camera.updateViewMatrix();
         const viewMatrix = camera.getViewMatrix();
+        viewState = {
+            frame: ++viewFrame,
+            viewMatrix,
+            projectionMatrix,
+            width,
+            height,
+            bounds: current.bounds ?? null,
+        };
 
-        // The user script mutates sceneState.modelViewMatrix as the model matrix.
-        sceneState.modelViewMatrix = createIdentityMatrix();
+        // The user script mutates sceneState.modelViewMatrix as the model matrix. The
+        // matrix is reset to identity in place; renderers copy it out during record().
+        modelMatrix.set(IDENTITY_MATRIX);
+        sceneState.modelViewMatrix = modelMatrix;
         if (renderMode === 'raster' || renderMode === 'hybrid-shadows') {
             try { userScript.update(sceneState, deltaTime); } catch (e) { /* ignore */ }
         }
 
         const encoder = device.createCommandEncoder();
         const targetView = context.getCurrentTexture().createView();
+        // Only splat/mesh raster output goes through post; ray modes own their
+        // own accumulation and compositing.
+        const usePost = renderMode === 'raster'
+            && postChain.isActive({ hasDepth: renderer === meshRenderer });
+        if (usePost) ensurePostColor(width, height);
+        else if (postColor) releasePostColor();
         const frame = {
             device,
             encoder,
-            targetView,
+            targetView: usePost ? postColorView : targetView,
             camera,
             viewMatrix,
             projectionMatrix,
@@ -203,9 +284,25 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
 
         renderer.record(frame, current);
 
+        if (usePost) {
+            // Depth is read after record(), which may have (re)allocated it. Splat
+            // renderers write none, so DoF is skipped for them.
+            postChain.record(encoder, {
+                sourceView: frame.targetView,
+                depthView: renderer === meshRenderer ? meshRenderer.getDepthView() : null,
+                targetView,
+                width,
+                height,
+                near: zNear,
+                far: zFar,
+                gpuTimer,
+            });
+        }
+
         gpuTimer.resolve(encoder);
         device.queue.submit([encoder.finish()]);
         gpuTimer.readback(); // async; not awaited (single-flight)
+        renderer.afterSubmit?.();
 
         // Measure actual frame time.
         const frameEndTime = performance.now();
@@ -229,13 +326,17 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
         resume() {
             if (!active || !paused) return;
             paused = false;
-            then = 0;
+            then = null;
             forceUpdate();
         },
 
         setSplatRenderMode(mode) {
             const nextRenderer = mode === 'tile' ? splatTileRenderer : splatRenderer;
             if (activeSplatRenderer === nextRenderer) return;
+            // Leaving Tile frees its projected/sort buffers. The reverse is not
+            // symmetric: SplatRenderer.releaseDrawable destroys the drawable's own
+            // buffers, so the instanced renderer's state stays resident.
+            if (activeSplatRenderer === splatTileRenderer) splatTileRenderer.releaseDrawable(rasterDrawable);
             activeSplatRenderer = nextRenderer;
             if (rasterDrawable?.kind === 'splat') {
                 activeSplatRenderer.prepare(rasterDrawable);
@@ -267,16 +368,9 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
             forceUpdate();
         },
 
-        setSplatSort(mode) {
-            // setSort() re-prepares internally (the render bind group holds the
-            // active backend's index buffer), so no prepare() call here.
-            splatRenderer.setSort(mode);
-            forceUpdate();
-        },
-
-        setTileShaders(blitWgsl, tileRenderWgsl) {
+        setTileShaders(blitWgsl, tileRenderWgsl, radixWgsl) {
             if (!blitWgsl || !tileRenderWgsl) return;
-            splatTileRenderer.setShaders(blitWgsl, tileRenderWgsl);
+            splatTileRenderer.setShaders(blitWgsl, tileRenderWgsl, radixWgsl);
             if (rasterDrawable?.kind === 'splat' && activeSplatRenderer === splatTileRenderer) {
                 splatTileRenderer.prepare(rasterDrawable);
             }
@@ -284,12 +378,21 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
         },
 
         setSplatDebugMode(mode) {
+            // Each renderer keeps only the modes it implements and ignores the rest.
             splatRenderer.setDebugMode(mode);
+            splatTileRenderer.setDebugMode(mode);
             forceUpdate();
         },
 
         setSplatShDegree(degree) {
             splatRenderer.setMaxShDegree(degree);
+            splatTileRenderer.setMaxShDegree(degree);
+            forceUpdate();
+        },
+
+        setSplatRelight(state) {
+            splatRenderer.setRelight(state);
+            splatTileRenderer.setRelight(state);
             forceUpdate();
         },
 
@@ -325,6 +428,21 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
             forceUpdate();
         },
 
+        /** Installs the effect shaders (id -> WGSL) parsed into the catalog. */
+        setPostEffectSources(shaderSources, onError) {
+            postCatalog = buildEffectCatalog(shaderSources, onError);
+            postChain.setCatalog(postCatalog);
+            forceUpdate();
+        },
+
+        /** @param {Array<{id:string,enabled:boolean,params?:Object}>} stack in execution order */
+        setPostEffects(stack) {
+            postChain.setStack(stack);
+            forceUpdate();
+        },
+
+        getPostEffectCatalog: () => describeCatalog(postCatalog),
+
         setRenderMode(nextMode) {
             if (nextMode !== 'raster' && nextMode !== 'raytrace-gpu' && nextMode !== 'hybrid-shadows') {
                 throw unsupportedMode(`Unsupported WebGPU render mode: ${nextMode}`);
@@ -348,11 +466,19 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
                 rendererFor(rasterDrawable, 'raster')?.prepare(rasterDrawable);
             }
             renderMode = nextMode;
-            then = 0;
+            then = null;
             forceUpdate();
         },
 
         getRenderMode: () => renderMode,
+
+        /**
+         * The view/projection of the last rendered frame plus the drawn
+         * drawable's bounds, for overlays that must line up with the image
+         * (the light gizmo). `frame` increments per rendered frame; null until
+         * the first frame. width/height are canvas pixels (= CSS pixels here).
+         */
+        getViewState: () => viewState,
 
         setRayTracingSettings(partial) {
             rayTraceRenderer.setSettings(partial);
@@ -371,6 +497,8 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
         },
 
         readRayAccumulation: () => rayTraceRenderer.readAccumulation(),
+        /** Diagnostic: last frame's tile-binning buffers (see SplatTileRenderer.readDebugState). */
+        readTileDebugState: () => splatTileRenderer.readDebugState(),
         readRayDiagnostics: () => rayTraceRenderer.readDiagnostics(),
 
         /**
@@ -466,9 +594,12 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
                 triangleCount: drawable?.kind === 'mesh' ? drawable.vertexCount / 3 : 0,
                 splatCount: total,
                 reductionMode: info?.mode ?? 'none',
-                sortMode: info?.sort ?? 'bitonic',
+                sortMode: info?.sort ?? 'radix',
                 // Splats actually drawn after reduction (== total when not culling).
                 visibleSplats: (info && info.visible >= 0) ? info.visible : total,
+                splatRenderMode: isSplat ? (activeSplatRenderer === splatTileRenderer ? 'tile' : 'instanced') : null,
+                tileDensity: isSplat ? (activeSplatRenderer.getDensityStats?.() ?? null) : null,
+                tileList: isSplat ? (activeSplatRenderer.getListStats?.() ?? null) : null,
                 passMs: gpuTimer.getDurations(), // { sort?, reduce? } in ms, GPU timestamp based
             };
         },
@@ -478,10 +609,7 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
             destroyed = true;
             active = false;
             paused = true;
-            if (rasterDrawable) {
-                rendererFor(rasterDrawable, 'raster')?.releaseDrawable(rasterDrawable);
-                if ((rasterDrawable.kind ?? 'mesh') === 'mesh') hybridShadowRenderer.releaseDrawable(rasterDrawable);
-            }
+            if (rasterDrawable) releaseRasterDrawable(rasterDrawable);
             if (rayDrawable) rayTraceRenderer.releaseDrawable(rayDrawable);
             meshRenderer.destroy();
             splatRenderer.destroy();
@@ -489,6 +617,8 @@ export function createWebGPUScene(device, context, format, canvas, camera) {
             rayTraceRenderer.destroy();
             hybridShadowRenderer.destroy();
             gpuTimer.destroy();
+            postChain.destroy();
+            releasePostColor();
             rasterDrawable = null;
             rayDrawable = null;
         },

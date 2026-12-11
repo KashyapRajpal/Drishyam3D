@@ -53,3 +53,42 @@ describe('deterministic median BVH', () => {
     expect(() => buildMedianBvh([record(1, 0), record(1, 2)])).toThrow(/duplicated/);
   });
 });
+
+describe('median BVH at scale', () => {
+  const LARGE_RECORD_COUNT = 131072;
+
+  function containsBounds(outer, min, max) {
+    for (let axis = 0; axis < 3; axis += 1) {
+      if (min[axis] < outer.min[axis] || max[axis] > outer.max[axis]) return false;
+    }
+    return true;
+  }
+
+  test('partitions 131,072 records without spreading the span into call arguments', () => {
+    const records = Array.from({ length: LARGE_RECORD_COUNT }, (_, id) => record(id, id));
+    const bvh = buildMedianBvh(records);
+
+    expect(bvh.diagnostics.stackSafe).toBe(true);
+    expect(bvh.leafReferences).toHaveLength(LARGE_RECORD_COUNT);
+    const seen = new Uint8Array(LARGE_RECORD_COUNT);
+    for (const id of bvh.leafReferences) seen[id] += 1;
+    expect(seen.every((count) => count === 1)).toBe(true);
+
+    // Count violations instead of asserting per node: expect() is too slow for 65k nodes.
+    let boundsViolations = 0;
+    for (const node of bvh.nodes) {
+      if (node.primitiveCount > 0) {
+        for (let i = node.leftFirst; i < node.leftFirst + node.primitiveCount; i += 1) {
+          const leaf = records[bvh.leafReferences[i]];
+          if (!containsBounds(node, leaf.min, leaf.max)) boundsViolations += 1;
+        }
+        continue;
+      }
+      for (const childIndex of [node.leftFirst, node.leftFirst + 1]) {
+        const child = bvh.nodes[childIndex];
+        if (!containsBounds(node, child.min, child.max)) boundsViolations += 1;
+      }
+    }
+    expect(boundsViolations).toBe(0);
+  });
+});

@@ -105,7 +105,8 @@ export function buildMedianBvh(inputRecords, options = {}) {
             || a.id - b.id
             || a.inputOrder - b.inputOrder
         ));
-        records.splice(start, count, ...sorted);
+        // Index copy instead of splice(...sorted): spreading >~125k items overflows the call stack.
+        for (let i = 0; i < count; i += 1) records[start + i] = sorted[i];
         const middle = start + Math.floor(count / 2);
         const leftChild = nodes.length;
         // Reserve both children before recursing so rightChild === leftChild + 1.

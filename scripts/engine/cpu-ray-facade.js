@@ -2,6 +2,7 @@ import { Camera } from './camera.js';
 import { buildAccelerationStructures } from './raytracing/acceleration/acceleration-structure.js';
 import { createCameraFrame } from './raytracing/core/camera-rays.js';
 import { createCornellBoxScene } from './raytracing/core/cornell-box.js';
+import { DEFAULT_SAMPLE_CAP } from './raytracing/core/sample-budget.js';
 import { createCpuRayController } from './raytracing/cpu/cpu-ray-controller.js';
 
 const DEFAULT_SETTINGS = Object.freeze({
@@ -11,6 +12,7 @@ const DEFAULT_SETTINGS = Object.freeze({
     tileSize: 32,
     resolutionScale: 0.5,
     maxDimension: 512,
+    maxSamples: DEFAULT_SAMPLE_CAP,
 });
 
 function canvasDisplaySize(canvas, settings) {
@@ -145,11 +147,18 @@ export async function initCpuRayEngine({
         loadRayScene,
         loadCornellBox: () => loadRayScene(createCornellBoxScene()),
         setSettings(partial = {}) {
+            const previous = settings;
             settings = { ...settings, ...partial };
-            if (scene) {
-                controller.initialize(scene, acceleration, settings);
-                if (active) controller.render(renderRequest());
+            if (!scene) return;
+            // A sample-cap-only change keeps the running average; any other change restarts it.
+            const onlySampleCap = 'maxSamples' in partial
+                && Object.keys(partial).every((key) => key === 'maxSamples' || partial[key] === previous[key]);
+            if (onlySampleCap) {
+                controller.setSampleCap(settings.maxSamples);
+                return;
             }
+            controller.initialize(scene, acceleration, settings);
+            if (active) controller.render(renderRequest());
         },
         resetAccumulation,
         resize() {

@@ -118,6 +118,20 @@ export class Camera {
         this.changeHandler?.(this.getState());
     }
 
+    /**
+     * Restore the constructor's default orbit — target, up vector, zoom limits
+     * and pose. frameCamera() only re-aims target/zoom, so without this a reset
+     * scene kept whatever rotation the user had dragged to.
+     */
+    reset() {
+        this.target = [0, 0, 0];
+        this.up = [0, 1, 0];
+        this.minZoom = 1;
+        this.maxZoom = 20;
+        this.isDragging = false;
+        this.setPose(0, 0, 5);
+    }
+
     setChangeHandler(handler) {
         this.changeHandler = typeof handler === 'function' ? handler : null;
     }

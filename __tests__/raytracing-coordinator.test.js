@@ -277,4 +277,183 @@ describe('ray tracing coordinator', () => {
     expect(raster.setRenderMode).toHaveBeenLastCalledWith('raytrace-gpu');
     coordinator.destroy();
   });
+
+  test('hybrid and raster modes keep settings and resets away from both ray engines', async () => {
+    const raster = {
+      scene: { pause: jest.fn(), resume: jest.fn() },
+      getCapabilities: jest.fn(() => ({
+        'raytrace-gpu': { available: true },
+        'hybrid-shadows': { available: true },
+      })),
+      setRenderMode: jest.fn(async () => {}),
+      setRayTracingSettings: jest.fn(),
+      resetAccumulation: jest.fn(),
+    };
+    const cpu = {
+      loadCornellBox: jest.fn(() => ({ name: 'Cornell' })),
+      setSettings: jest.fn(), resetAccumulation: jest.fn(),
+      resume: jest.fn(), pause: jest.fn(), destroy: jest.fn(),
+    };
+    const coordinator = createRayTracingCoordinator({ cpuCanvas: canvas(), cpuFactory: async () => cpu });
+    coordinator.setRasterEngine(raster);
+    // Creates the CPU engine so the test would catch a call that reaches it.
+    await coordinator.loadCornellBox();
+    await coordinator.setRenderMode('hybrid-shadows');
+    coordinator.setRayTracingSettings({ samplesPerFrame: 4 });
+    coordinator.resetAccumulation();
+    expect(cpu.setSettings).not.toHaveBeenCalled();
+    expect(cpu.resetAccumulation).not.toHaveBeenCalled();
+    expect(raster.setRayTracingSettings).not.toHaveBeenCalled();
+    expect(raster.resetAccumulation).not.toHaveBeenCalled();
+
+    await coordinator.setRenderMode('raster');
+    coordinator.setRayTracingSettings({ maxBounces: 2 });
+    coordinator.resetAccumulation();
+    expect(cpu.setSettings).not.toHaveBeenCalled();
+    expect(cpu.resetAccumulation).not.toHaveBeenCalled();
+    expect(raster.setRayTracingSettings).not.toHaveBeenCalled();
+    expect(raster.resetAccumulation).not.toHaveBeenCalled();
+    coordinator.destroy();
+  });
+
+  test('settings changed in hybrid reach the CPU engine once when raytrace-cpu is entered', async () => {
+    const preparedRayScene = { geometries: [], instances: [] };
+    const raster = {
+      scene: { pause: jest.fn(), resume: jest.fn() },
+      getCapabilities: jest.fn(() => ({ 'hybrid-shadows': { available: true } })),
+      setRenderMode: jest.fn(async () => {}),
+    };
+    const cpu = {
+      loadRayScene: jest.fn(), setSettings: jest.fn(),
+      resume: jest.fn(), pause: jest.fn(), destroy: jest.fn(),
+    };
+    const coordinator = createRayTracingCoordinator({ cpuCanvas: canvas(), cpuFactory: async () => cpu });
+    coordinator.setRasterEngine(raster);
+    await coordinator.setSceneAsset({ preparedRayScene });
+    await coordinator.setRenderMode('hybrid-shadows');
+    coordinator.setRayTracingSettings({ maxBounces: 2 });
+    coordinator.setRayTracingSettings({ samplesPerFrame: 4 });
+    expect(cpu.setSettings).not.toHaveBeenCalled();
+
+    await coordinator.setRenderMode('raytrace-cpu');
+    expect(cpu.setSettings).toHaveBeenCalledTimes(1);
+    expect(cpu.setSettings).toHaveBeenCalledWith({ maxBounces: 2, samplesPerFrame: 4 });
+
+    // Live updates still go straight to the presenting engine, as a partial.
+    coordinator.setRayTracingSettings({ maxSamples: 64 });
+    expect(cpu.setSettings).toHaveBeenLastCalledWith({ maxSamples: 64 });
+
+    // Re-entering with nothing changed must not re-initialise the CPU renderer.
+    await coordinator.setRenderMode('raster');
+    await coordinator.setRenderMode('raytrace-cpu');
+    expect(cpu.setSettings).toHaveBeenCalledTimes(2);
+    coordinator.destroy();
+  });
+
+  test('settings changed in hybrid reach the GPU path tracer when raytrace-gpu is entered', async () => {
+    const preparedRayScene = { geometries: [], instances: [] };
+    const raster = {
+      scene: { pause: jest.fn(), resume: jest.fn() },
+      getCapabilities: jest.fn(() => ({
+        'raytrace-gpu': { available: true },
+        'hybrid-shadows': { available: true },
+      })),
+      loadRayScene: jest.fn(() => ({ kind: 'raytrace' })),
+      setRenderMode: jest.fn(async () => {}),
+      setRayTracingSettings: jest.fn(),
+    };
+    const coordinator = createRayTracingCoordinator({
+      cpuCanvas: canvas(), cpuFactory: async () => ({ destroy: jest.fn() }),
+    });
+    coordinator.setRasterEngine(raster);
+    await coordinator.setSceneAsset({ preparedRayScene });
+    await coordinator.setRenderMode('hybrid-shadows');
+    coordinator.setRayTracingSettings({ maxBounces: 2 });
+    coordinator.setRayTracingSettings({ samplesPerFrame: 4 });
+    expect(raster.setRayTracingSettings).not.toHaveBeenCalled();
+
+    await coordinator.setRenderMode('raytrace-gpu');
+    expect(raster.setRayTracingSettings).toHaveBeenCalledTimes(1);
+    expect(raster.setRayTracingSettings).toHaveBeenCalledWith({ maxBounces: 2, samplesPerFrame: 4 });
+    expect(raster.setRenderMode).toHaveBeenLastCalledWith('raytrace-gpu');
+    coordinator.destroy();
+  });
+
+  test('a replaced raster engine receives the retained settings when raytrace-gpu is entered', async () => {
+    const preparedRayScene = { geometries: [], instances: [] };
+    const makeRaster = () => ({
+      scene: { pause: jest.fn(), resume: jest.fn() },
+      getCapabilities: jest.fn(() => ({ 'raytrace-gpu': { available: true } })),
+      loadRayScene: jest.fn(() => ({ kind: 'raytrace' })),
+      setRenderMode: jest.fn(async () => {}),
+      setRayTracingSettings: jest.fn(),
+    });
+    const first = makeRaster();
+    const second = makeRaster();
+    const coordinator = createRayTracingCoordinator({
+      cpuCanvas: canvas(), cpuFactory: async () => ({ destroy: jest.fn() }),
+    });
+    coordinator.setRasterEngine(first);
+    coordinator.setRayTracingSettings({ samplesPerFrame: 8 });
+    await coordinator.setSceneAsset({ preparedRayScene });
+    coordinator.setRasterEngine(second);
+    await coordinator.setRenderMode('raytrace-gpu');
+    expect(second.setRayTracingSettings).toHaveBeenCalledTimes(1);
+    expect(second.setRayTracingSettings).toHaveBeenCalledWith({ samplesPerFrame: 8 });
+    coordinator.destroy();
+  });
+
+  test('presenting CPU and GPU modes keep routing settings and resets to their own engine', async () => {
+    const preparedRayScene = { geometries: [], instances: [] };
+    const raster = {
+      scene: { pause: jest.fn(), resume: jest.fn() },
+      getCapabilities: jest.fn(() => ({ 'raytrace-gpu': { available: true } })),
+      loadRayScene: jest.fn(() => ({ kind: 'raytrace' })),
+      setRenderMode: jest.fn(async () => {}),
+      setRayTracingSettings: jest.fn(),
+      resetAccumulation: jest.fn(),
+    };
+    const cpu = {
+      loadRayScene: jest.fn(), setSettings: jest.fn(), resetAccumulation: jest.fn(),
+      resume: jest.fn(), pause: jest.fn(), destroy: jest.fn(),
+    };
+    const coordinator = createRayTracingCoordinator({ cpuCanvas: canvas(), cpuFactory: async () => cpu });
+    coordinator.setRasterEngine(raster);
+    await coordinator.setSceneAsset({ preparedRayScene });
+
+    await coordinator.setRenderMode('raytrace-cpu');
+    coordinator.setRayTracingSettings({ samplesPerFrame: 2 });
+    coordinator.resetAccumulation();
+    expect(cpu.setSettings).toHaveBeenCalledWith({ samplesPerFrame: 2 });
+    expect(cpu.resetAccumulation).toHaveBeenCalledTimes(1);
+    expect(raster.setRayTracingSettings).not.toHaveBeenCalled();
+    expect(raster.resetAccumulation).not.toHaveBeenCalled();
+
+    await coordinator.setRenderMode('raytrace-gpu');
+    coordinator.setRayTracingSettings({ samplesPerFrame: 4 });
+    coordinator.resetAccumulation();
+    expect(raster.setRayTracingSettings).toHaveBeenCalledWith({ samplesPerFrame: 4 });
+    expect(raster.resetAccumulation).toHaveBeenCalledTimes(1);
+    expect(cpu.setSettings).toHaveBeenCalledTimes(1);
+    expect(cpu.resetAccumulation).toHaveBeenCalledTimes(1);
+    coordinator.destroy();
+  });
+});
+
+describe('ray tracing coordinator lazy glTF ray scene', () => {
+  test('setSceneAsset does not build a lazy sidecar scene until a ray mode reads it', async () => {
+    const build = jest.fn(() => ({ name: 'built' }));
+    const sidecar = { available: true, asset: {}, get preparedRayScene() { return build(); } };
+    const coordinator = createRayTracingCoordinator({ cpuCanvas: { getContext: jest.fn() }, cpuFactory: jest.fn() });
+    const retained = await coordinator.setSceneAsset({ rayTracing: sidecar });
+    expect(build).not.toHaveBeenCalled();
+    expect(retained.preparedRayScene).toEqual({ name: 'built' });
+    expect(retained.preparedRayScene).toEqual({ name: 'built' });
+    expect(build).toHaveBeenCalledTimes(1);
+  });
+
+  test('a sidecar without a scene still throws when read', async () => {
+    const coordinator = createRayTracingCoordinator({ cpuCanvas: { getContext: jest.fn() }, cpuFactory: jest.fn() });
+    await expect(coordinator.setSceneAsset({ rayTracing: {} })).rejects.toThrow('prepared RayScene');
+  });
 });

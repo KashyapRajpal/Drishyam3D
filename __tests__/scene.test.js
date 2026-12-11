@@ -41,6 +41,8 @@ const mockGl = {
     ELEMENT_ARRAY_BUFFER: 'ELEMENT_ARRAY_BUFFER',
     TRIANGLES: 'TRIANGLES',
     TEXTURE0: 'TEXTURE0',
+    NO_ERROR: 0,
+    getError: jest.fn(() => 0),
 };
 
 // Mock camera
@@ -152,5 +154,36 @@ describe('Scene', () => {
         scene.resume();
         expect(requestAnimationFrame.mock.calls.length).toBe(beforePause);
         // The already-pending callback owns loop resumption; duplicate resume is inert.
+    });
+
+    test('lifecycle calls write no debug logs or stack traces', () => {
+        consoleLogSpy.mockClear();
+        consoleTraceSpy.mockClear();
+        scene.updateProgramInfo({ program: 'program' });
+        scene.loadGeometry({ buffers: { position: 'pos', indices: 'ind' }, vertexCount: 3, indexType: 'UNSIGNED_SHORT' });
+        scene.updateUserScript({ init: jest.fn(), update: jest.fn() });
+        scene.start();
+        expect(consoleLogSpy).not.toHaveBeenCalled();
+        expect(consoleTraceSpy).not.toHaveBeenCalled();
+    });
+
+    test('the first frame after start reports a 0 delta, then the real delta', () => {
+        const scheduled = [];
+        global.requestAnimationFrame = jest.fn((callback) => { scheduled.push(callback); });
+        const update = jest.fn();
+        scene.updateUserScript({ init: jest.fn(), update });
+        scene.updateProgramInfo({
+            program: 'program',
+            attribLocations: { vertexPosition: 0, vertexNormal: 1, textureCoord: -1 },
+            uniformLocations: { projectionMatrix: 0, modelViewMatrix: 1, uSampler: 2, uBaseColor: 3, uHasTexture: 4 },
+        });
+        scene.loadGeometry({ buffers: { position: 'pos', normal: 'norm', indices: 'ind' }, vertexCount: 36, indexType: 'UNSIGNED_SHORT' });
+        scene.start();
+
+        // The rAF timestamp is time since page load; it must not become the first delta.
+        scheduled.shift()(10000);
+        expect(update.mock.calls.at(-1)[1]).toBe(0);
+        scheduled.shift()(10016);
+        expect(update.mock.calls.at(-1)[1]).toBeCloseTo(0.016);
     });
 });

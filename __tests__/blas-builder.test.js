@@ -56,6 +56,40 @@ describe('BLAS builder and traversal', () => {
     }
   });
 
+  test('builds a BLAS over 131,072 triangles with one reference per triangle', () => {
+    const quadsPerSide = 256;
+    const vertexStride = quadsPerSide + 1;
+    const positions = new Float32Array(vertexStride * vertexStride * 3);
+    for (let row = 0; row < vertexStride; row += 1) {
+      for (let column = 0; column < vertexStride; column += 1) {
+        const offset = (row * vertexStride + column) * 3;
+        positions[offset] = column;
+        positions[offset + 1] = row;
+        positions[offset + 2] = 0;
+      }
+    }
+    const indices = new Uint32Array(quadsPerSide * quadsPerSide * 6);
+    let write = 0;
+    for (let row = 0; row < quadsPerSide; row += 1) {
+      for (let column = 0; column < quadsPerSide; column += 1) {
+        const v00 = row * vertexStride + column;
+        const v10 = v00 + 1;
+        const v01 = v00 + vertexStride;
+        const v11 = v01 + 1;
+        indices.set([v00, v10, v11, v00, v11, v01], write);
+        write += 6;
+      }
+    }
+    const grid = { id: 9, revision: 1, positions, normals: new Float32Array(positions.length), indices };
+    const blas = buildBlas(grid, 0);
+
+    expect(blas.diagnostics.stackSafe).toBe(true);
+    expect(blas.triangleIndices).toHaveLength(131072);
+    const seen = new Uint8Array(131072);
+    for (const triangle of blas.triangleIndices) seen[triangle] += 1;
+    expect(seen.every((count) => count === 1)).toBe(true);
+  });
+
   test('supports empty geometry and any-hit traversal', () => {
     const empty = { ...geometry(), positions: new Float32Array(), normals: new Float32Array(), indices: new Uint32Array() };
     const emptyBlas = buildBlas(empty, 0);

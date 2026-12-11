@@ -5,7 +5,6 @@
  */
 
 import { parseGltfForBackend } from './gltf-parser.js';
-import { parseMeshPly } from './mesh-ply-loader.js';
 
 const IMAGE_RE = /\.(jpe?g|png|webp)$/i;
 
@@ -61,6 +60,7 @@ export async function loadAssetFiles({ engine, files, flipY = true }) {
     const zipFile = list.find((f) => /\.zip$/i.test(f.name));
     const gltfFile = list.find((f) => /\.(gltf|glb)$/i.test(f.name));
     const plyFile = list.find((f) => /\.ply$/i.test(f.name));
+    const spzFile = list.find((f) => /\.spz$/i.test(f.name));
 
     if (zipFile) {
         const drawable = await importZipFile({ engine, file: zipFile });
@@ -88,7 +88,13 @@ export async function loadAssetFiles({ engine, files, flipY = true }) {
         return { kind: 'mesh', drawable };
     }
 
-    throw new Error('Unsupported file. Select a .gltf/.glb/.zip, or (on WebGPU) a .ply — plus a texture image if the mesh needs one.');
+    // Lowest precedence: a mesh .ply picked alongside a .spz keeps its old behaviour.
+    if (spzFile) {
+        const drawable = await loadSplatFile({ engine, file: spzFile, flipY });
+        return { kind: 'splat', drawable };
+    }
+
+    throw new Error('Unsupported file. Select a .gltf/.glb/.zip, or (on WebGPU) a .ply or .spz splat — plus a texture image if the mesh needs one.');
 }
 
 /**
@@ -107,6 +113,7 @@ export async function loadAssetFromDirectory({ engine, dirHandle, flipY = true }
     const paths = Array.from(dirMap.keys());
     const gltfPath = paths.find((p) => /\.gltf$/i.test(p));
     const plyPath = paths.find((p) => /\.ply$/i.test(p));
+    const spzPath = paths.find((p) => /\.spz$/i.test(p));
 
     if (gltfPath) {
         // Order the glTF first so parseGltfAsset picks it as the main file and
@@ -135,7 +142,14 @@ export async function loadAssetFromDirectory({ engine, dirHandle, flipY = true }
         return { kind: 'mesh', drawable };
     }
 
-    throw new Error('No .gltf or .ply found in the selected folder.');
+    // Precedence: .gltf > .ply > .spz (a folder holding both is assumed to be a
+    // mesh/splat export whose .ply is the primary asset).
+    if (spzPath) {
+        const drawable = await loadSplatFile({ engine, file: dirMap.get(spzPath), flipY });
+        return { kind: 'splat', drawable };
+    }
+
+    throw new Error('No .gltf, .ply or .spz found in the selected folder.');
 }
 
 /**
@@ -145,6 +159,18 @@ export async function loadAssetFromDirectory({ engine, dirHandle, flipY = true }
  * is how switching back from a 0.18-radius splat cloud stranded it inside the cube.
  */
 const DEFAULT_BOUNDS_RADIUS = 1;
+
+/**
+ * A drawable's bounds as `{ center, radius }`, with the defaults frameCamera
+ * uses when they are missing (origin, DEFAULT_BOUNDS_RADIUS). `center` is a
+ * fresh copy: keeping the drawable's array by reference would let a caller
+ * (camera panning, a gizmo) mutate the bounds it was derived from.
+ */
+export function boundsFrame(bounds) {
+    const radius = bounds?.radius > 0 ? bounds.radius : DEFAULT_BOUNDS_RADIUS;
+    const c = bounds?.center;
+    return { center: c ? [c[0], c[1], c[2]] : [0, 0, 0], radius };
+}
 
 /**
  * Points the camera at a drawable and derives its whole distance range from the
@@ -157,13 +183,9 @@ const DEFAULT_BOUNDS_RADIUS = 1;
  */
 export function frameCamera(camera, drawable, { zoomScale = 2.5 } = {}) {
     if (!camera) return;
-    const bounds = drawable?.bounds;
-    const radius = bounds?.radius > 0 ? bounds.radius : DEFAULT_BOUNDS_RADIUS;
-    const center = bounds?.center;
+    const { center, radius } = boundsFrame(drawable?.bounds);
 
-    // Copy: keeping the drawable's array by reference would let camera panning
-    // mutate the bounds it was derived from.
-    camera.target = center ? [center[0], center[1], center[2]] : [0, 0, 0];
+    camera.target = center;
     camera.zoom = radius * zoomScale; // whole asset comfortably in frame
     camera.minZoom = radius * 0.1;   // close enough to inspect detail
     camera.maxZoom = radius * 10;    // far enough for context, not lost in space
@@ -184,15 +206,21 @@ export async function loadShape({ engine, geometryFactory, shape, textured }) {
 export async function resetScene({ engine, geometryFactory }) {
     const cube = geometryFactory.createCube();
     engine.scene.loadGeometry(cube);
+    engine.camera?.reset?.();
 }
 
 export async function loadSplatFile({ engine, file, flipY = true }) {
     if (typeof engine.loadSplats !== 'function') {
-        throw new Error('Splat loading requires the WebGPU backend.');
+        throw new Error(
+            /\.spz$/i.test(file?.name ?? '')
+                ? '.spz splats require the WebGPU renderer.'
+                : 'Splat loading requires the WebGPU backend.',
+        );
     }
     const arrayBuffer = await file.arrayBuffer();
     const drawable = await engine.loadSplats(arrayBuffer, { flipY });
-    frameCamera(engine.camera, drawable);
+    // null when a newer load superseded this one; that load frames the camera.
+    if (drawable) frameCamera(engine.camera, drawable);
     return drawable;
 }
 
@@ -210,7 +238,10 @@ export async function loadMeshFile({ engine, files }) {
     if (!plyFile) throw new Error('Select a .ply mesh file.');
     const imgFile = list.find((f) => IMAGE_RE.test(f.name));
 
-    const meshData = parseMeshPly(await plyFile.arrayBuffer());
+    // Parsed off-thread by the shared splat worker (inline when Workers are unavailable).
+    // Imported lazily: splat-loader-client.js uses import.meta, which Jest's babel graph cannot load.
+    const { getSharedSplatLoader } = await import('./splat-loader-client.js');
+    const meshData = await getSharedSplatLoader().parseMeshPly(await plyFile.arrayBuffer());
     meshData.name = plyFile.name.replace(/\.ply$/i, '');
 
     let textureBitmap = null;

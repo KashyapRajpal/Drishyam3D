@@ -10,12 +10,22 @@ function unsupportedMode(message) {
 function normalizeSceneAsset(source) {
     if (!source) return null;
     const sidecar = source.rayTracing || source;
-    const preparedRayScene = sidecar.preparedRayScene || sidecar.rayScene || sidecar.asset?.rayScene;
-    if (!preparedRayScene) throw new Error('Scene asset requires a prepared RayScene.');
+    const resolve = () => sidecar.preparedRayScene || sidecar.rayScene || sidecar.asset?.rayScene;
+    // glTF sidecars build their prepared scene lazily (`available` says one can be
+    // built), so only read it when a ray mode actually needs it.
+    const lazy = sidecar.available === true;
+    let preparedRayScene = lazy ? null : resolve();
+    if (!lazy && !preparedRayScene) throw new Error('Scene asset requires a prepared RayScene.');
     const sourceRevisions = sidecar.revisions || sidecar.asset?.revisions || {};
     return {
         source,
-        preparedRayScene,
+        get preparedRayScene() {
+            if (!preparedRayScene) {
+                preparedRayScene = resolve();
+                if (!preparedRayScene) throw new Error('Scene asset requires a prepared RayScene.');
+            }
+            return preparedRayScene;
+        },
         revisions: {
             geometryRevision: sidecar.geometryRevision ?? sourceRevisions.geometryRevision ?? 0,
             instanceRevision: sidecar.instanceRevision ?? sourceRevisions.instanceRevision ?? 0,
@@ -45,6 +55,10 @@ export function createRayTracingCoordinator({ cpuCanvas, cpuFactory, onModeChang
     let gpuLoadedAsset = null;
     let gpuLoadedEngine = null;
     let assetGeneration = 0;
+    // Merged UI settings, kept whatever mode is active so a ray engine entered later gets them.
+    let retainedSettings = null;
+    // Ray modes whose engine has not received retainedSettings yet.
+    const staleSettingsModes = new Set();
     const releasedImages = new WeakSet();
 
     function releaseAssetImages(asset) {
@@ -110,6 +124,7 @@ export function createRayTracingCoordinator({ cpuCanvas, cpuFactory, onModeChang
             cpu.loadRayScene(asset.preparedRayScene);
             cpuLoadedAsset = asset;
         }
+        catchUpRayTracingSettings('raytrace-cpu');
         return cpu;
     }
 
@@ -127,7 +142,22 @@ export function createRayTracingCoordinator({ cpuCanvas, cpuFactory, onModeChang
             gpuLoadedAsset = asset;
             gpuLoadedEngine = engine;
         }
+        catchUpRayTracingSettings('raytrace-gpu');
         return engine;
+    }
+
+    function pushRayTracingSettings(target, settings) {
+        const engine = target === 'raytrace-gpu' ? rasterEngine : cpuEngine;
+        if (!engine) return;
+        if (target === 'raytrace-gpu') engine.setRayTracingSettings?.(settings);
+        else engine.setSettings?.(settings);
+        staleSettingsModes.delete(target);
+    }
+
+    // Settings changed while another mode was presenting reach this engine once, on entry.
+    // Re-sending unchanged settings would restart a CPU render that was merely paused.
+    function catchUpRayTracingSettings(target) {
+        if (retainedSettings && staleSettingsModes.has(target)) pushRayTracingSettings(target, retainedSettings);
     }
 
     async function leaveCpuPresentation() {
@@ -149,6 +179,7 @@ export function createRayTracingCoordinator({ cpuCanvas, cpuFactory, onModeChang
             rasterEngine = engine;
             gpuLoadedAsset = null;
             gpuLoadedEngine = null;
+            staleSettingsModes.add('raytrace-gpu');
             if (mode === 'raytrace-cpu') rasterEngine?.scene?.pause?.();
         },
         async setSceneAsset(source) {
@@ -257,15 +288,18 @@ export function createRayTracingCoordinator({ cpuCanvas, cpuFactory, onModeChang
             onModeChange?.(mode);
         },
         setRayTracingSettings(partial) {
-            if (mode === 'raytrace-gpu') rasterEngine?.setRayTracingSettings?.(partial);
-            else cpuEngine?.setSettings?.(partial);
+            // The presenting engine gets the partial as before; if it is stale it gets the full merge instead.
+            const presenting = RAY_MODES.has(mode) && !staleSettingsModes.has(mode);
+            retainedSettings = { ...retainedSettings, ...partial };
+            for (const target of RAY_MODES) staleSettingsModes.add(target);
+            if (RAY_MODES.has(mode)) pushRayTracingSettings(mode, presenting ? partial : retainedSettings);
         },
         setLight(light) {
             rasterEngine?.setLight?.(light);
         },
         resetAccumulation() {
             if (mode === 'raytrace-gpu') rasterEngine?.resetAccumulation?.();
-            else cpuEngine?.resetAccumulation?.();
+            else if (mode === 'raytrace-cpu') cpuEngine?.resetAccumulation?.();
         },
         pause() {
             if (mode === 'raytrace-cpu') cpuEngine?.pause?.();

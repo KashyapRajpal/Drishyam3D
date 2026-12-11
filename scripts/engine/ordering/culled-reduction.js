@@ -3,24 +3,31 @@
  * @copyright 2026 Kashyap Rajpal
  * @license MIT
  *
- * Axis-1 reduction (see docs/splat-ordering.md). Builds a uniform grid over splat
- * centers at load, then each frame tests every cell's AABB against the view
- * frustum (cull_cells) and sinks culled splats' sort keys (apply_cull), returning
- * an indirect draw-args buffer whose instanceCount is the visible splat count.
+ * Axis-1 reduction (see docs/splat-ordering.md). Uses a uniform grid over splat
+ * centers (the drawable's `cullGrid`, or one built at load by buildCullGrid), then
+ * each frame tests every cell's AABB against the view frustum (cull_cells) and
+ * sinks culled splats' sort keys (apply_cull), returning an indirect draw-args
+ * buffer whose instanceCount is the visible splat count.
  *
  * Integrates via the sort's maskKeys() hook — it runs AFTER compute_keys and
- * BEFORE the bitonic steps, so splat-sort.wgsl is never modified and the None
- * reduction path stays byte-identical.
+ * BEFORE the radix passes, so splat-sort.wgsl's compute_keys is never modified and
+ * the None reduction path stays byte-identical.
  */
 import { ReductionStage } from './reduction-stage.js';
-import { buildGrid } from './spatial/grid.js';
-import { extractFrustumPlanes, viewProjection, cellVisibility } from './spatial/frustum.js';
+import { buildCullGrid } from './spatial/grid.js';
+import {
+    extractFrustumPlanes, viewProjection, flattenPlanes, countVisibleSplats,
+} from './spatial/frustum.js';
 import { createUniformBuffer } from '../webgpu-helpers.js';
 
 const CULL_PARAMS_SIZE = 144; // planes(96) + gridMin(16) + cellSize(12)+dim(4) + cellCount+splatCount+pad
 const CULL_WORKGROUP = 64;    // matches @workgroup_size in cull_cells
 const APPLY_WORKGROUP = 256;  // matches @workgroup_size in apply_cull
-const GRID_DIM = 16;
+// Indirect draw args: [vertexCount, instanceCount, firstVertex, firstInstance].
+const INDIRECT_VERTEX_COUNT = 4;
+
+/** Re-exported: the grid lives in spatial/grid.js so the splat worker can build it. */
+export { buildCullGrid };
 
 export class CulledReduction extends ReductionStage {
     get name() { return 'culled'; }
@@ -31,13 +38,17 @@ export class CulledReduction extends ReductionStage {
         this.applyPipeline = null;
         this.cullParamsBuffer = null;
         this.cullParamsData = new ArrayBuffer(CULL_PARAMS_SIZE);
+        this.cullParamsF32 = new Float32Array(this.cullParamsData);
+        this.cullParamsU32 = new Uint32Array(this.cullParamsData);
         this.grid = null;
         this.cellVisibleBuffer = null;
         this.indirectBuffer = null;
         this.cullBindGroup = null;
         this.applyBindGroup = null;
         this._keyBuffer = null; // cached to detect when the apply bind group must rebuild
-        this.lastVisibleCount = -1; // debug: splats surviving the cull last frame (-1 = unknown)
+        // Last frame's frustum planes, kept for the lazy visibleCount (stats only).
+        this.lastPlanes = new Float64Array(24);
+        this.hasPlanes = false;
     }
 
     init() {
@@ -56,13 +67,15 @@ export class CulledReduction extends ReductionStage {
         this._keyBuffer = null;
     }
 
+    /** @param {{kind, count, cullGrid?, positions?}} drawable cullGrid, or positions to build one */
     prepare(drawable) {
         this._release();
-        if (!drawable || drawable.kind !== 'splat' || !drawable.count || !drawable.positions) return;
+        if (!drawable || drawable.kind !== 'splat' || !drawable.count) return;
+        if (!drawable.cullGrid && !drawable.positions) return;
         if (!this.cullPipeline || !this.cullParamsBuffer) return;
 
         const { device } = this;
-        this.grid = buildGrid(drawable.positions, drawable.count, { dim: GRID_DIM });
+        this.grid = drawable.cullGrid ?? buildCullGrid(drawable.positions, drawable.count);
 
         this.cellVisibleBuffer = device.createBuffer({
             size: Math.max(this.grid.cellCount, 1) * 4,
@@ -72,6 +85,8 @@ export class CulledReduction extends ReductionStage {
             size: 16, // [vertexCount, instanceCount, firstVertex, firstInstance]
             usage: GPUBufferUsage.INDIRECT | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
         });
+        // vertexCount never changes; maskKeys only clears instanceCount each frame.
+        device.queue.writeBuffer(this.indirectBuffer, 0, new Uint32Array([INDIRECT_VERTEX_COUNT, 0, 0, 0]));
 
         this.cullBindGroup = device.createBindGroup({
             layout: this.cullPipeline.getBindGroupLayout(0),
@@ -95,27 +110,12 @@ export class CulledReduction extends ReductionStage {
 
         // Upload cull params: 6 frustum planes + grid descriptor.
         const vp = viewProjection(projectionMatrix, viewMatrix);
-        const planes = extractFrustumPlanes(vp);
+        flattenPlanes(extractFrustumPlanes(vp), this.lastPlanes);
+        this.hasPlanes = true;
+        this.cullParamsF32.set(this.lastPlanes, 0); // rounds to f32 as the GPU reads it
 
-        // Debug: exact visible-splat count, computed CPU-side from the grid using the
-        // same cell-visibility test the GPU runs (sum the populations of visible cells).
-        // Cheap — cellCount (≈4096) plane tests — and matches apply_cull's atomic count.
-        const cellVis = cellVisibility(this.grid, planes);
-        let visible = 0;
-        const cs = this.grid.cellStart;
-        for (let c = 0; c < this.grid.cellCount; c++) {
-            if (cellVis[c]) visible += cs[c + 1] - cs[c];
-        }
-        this.lastVisibleCount = visible;
-
-        const f = new Float32Array(this.cullParamsData);
-        const u = new Uint32Array(this.cullParamsData);
-        for (let i = 0; i < 6; i++) {
-            f[i * 4 + 0] = planes[i][0];
-            f[i * 4 + 1] = planes[i][1];
-            f[i * 4 + 2] = planes[i][2];
-            f[i * 4 + 3] = planes[i][3];
-        }
+        const f = this.cullParamsF32;
+        const u = this.cullParamsU32;
         // WGSL std140-ish layout: a vec3 has size 12 / align 16, so the scalars
         // after cellSize pack at byte 124 onward — NOT 128. Offsets are in
         // 4-byte words: gridMin@24, cellSize@28, dim@31, cellCount@32, splatCount@33.
@@ -125,9 +125,6 @@ export class CulledReduction extends ReductionStage {
         u[32] = this.grid.cellCount; // byte 128
         u[33] = count;               // byte 132 (splatCount)
         device.queue.writeBuffer(this.cullParamsBuffer, 0, this.cullParamsData);
-
-        // Reset indirect args: vertexCount=4, instanceCount=0, first*=0.
-        device.queue.writeBuffer(this.indirectBuffer, 0, new Uint32Array([4, 0, 0, 0]));
 
         if (this._keyBuffer !== keyBuffer) {
             this.applyBindGroup = device.createBindGroup({
@@ -143,6 +140,10 @@ export class CulledReduction extends ReductionStage {
             this._keyBuffer = keyBuffer;
         }
 
+        // Reset instanceCount (word 1) before apply_cull increments it. Recorded on the
+        // encoder ahead of the compute pass below, so the reset is ordered before it.
+        encoder.clearBuffer(this.indirectBuffer, 4, 4);
+
         const ts = frame.gpuTimer?.span('reduce');
         const pass = encoder.beginComputePass(ts ? { timestampWrites: ts } : {});
         pass.setPipeline(this.cullPipeline);
@@ -156,6 +157,16 @@ export class CulledReduction extends ReductionStage {
         return this.indirectBuffer;
     }
 
+    /**
+     * Splats that survived the cull last frame, counted on demand from the planes
+     * maskKeys kept. The stats overlay polls this; the render path never counts.
+     * -1 until a frame has been culled.
+     */
+    get visibleCount() {
+        if (!this.grid || !this.hasPlanes) return -1;
+        return countVisibleSplats(this.grid, this.lastPlanes);
+    }
+
     _release() {
         this.cellVisibleBuffer?.destroy?.();
         this.indirectBuffer?.destroy?.();
@@ -165,7 +176,7 @@ export class CulledReduction extends ReductionStage {
         this.applyBindGroup = null;
         this.grid = null;
         this._keyBuffer = null;
-        this.lastVisibleCount = -1;
+        this.hasPlanes = false;
     }
 
     releaseDrawable() { this._release(); }

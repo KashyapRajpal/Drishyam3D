@@ -1,6 +1,14 @@
 import { Renderer } from './renderer.js';
+import { DEFAULT_LIGHT as SHARED_DEFAULT_LIGHT, LIGHT_TYPE } from '../light-model.js';
 import { getMeshPrimitives } from './mesh-renderer.js';
-import { createIdentityMatrix, invertMatrix, multiplyMatrices } from '../matrix.js';
+import { createUniformMirror, flushUniformMirror, sameWords } from './uniform-mirror.js';
+import {
+    createIdentityMatrix,
+    invertMatrix,
+    matrixEquals,
+    multiplyMatrices,
+    multiplyMatricesInto,
+} from '../matrix.js';
 import { computeSceneBounds } from '../raytracing/core/ray-scene.js';
 import {
     buildAccelerationStructures,
@@ -35,12 +43,14 @@ const SHADOW_WORKGROUP_SIZE = 8;
 const SCENE_BUFFER_NAMES = Object.freeze([
     'vertices', 'triangles', 'bvhNodes', 'bvhLeafReferences', 'instances', 'materials',
 ]);
-const LIGHT_TYPE = Object.freeze({ directional: 0, point: 1 });
-const DEFAULT_LIGHT = Object.freeze({
-    type: 'directional',
-    direction: [-0.5, -1, -0.3],
-    color: [1, 1, 1],
-    intensity: 1,
+const IDENTITY_MATRIX = createIdentityMatrix();
+const DEFAULT_BASE_COLOR = Object.freeze([1, 1, 1, 1]);
+// The shared light's defaults without `position`: this light reads `position`
+// only for point lights and rejects a point light that lacks one, so a
+// directional default must not gain one. Ambient and exposure are hybrid-only.
+const { position: _sharedPosition, ...SHARED_LIGHT_FIELDS } = SHARED_DEFAULT_LIGHT;
+const HYBRID_DEFAULT_LIGHT = Object.freeze({
+    ...SHARED_LIGHT_FIELDS,
     ambient: 0.2,
     exposure: 1,
 });
@@ -53,10 +63,6 @@ function validateVector(value, label) {
     if (!value || value.length !== 3 || !value.every(Number.isFinite)) {
         throw new Error(`${label} must contain three finite values.`);
     }
-}
-
-function matrixKey(matrix) {
-    return Array.from(matrix).join(',');
 }
 
 function createEffectiveScene(scene, userModel) {
@@ -89,7 +95,9 @@ export class HybridShadowRenderer extends Renderer {
         this.shadowAttachmentBindGroup = null;
         this.drawableStates = new WeakMap();
         this.liveStates = new Set();
-        this.light = { ...DEFAULT_LIGHT, direction: [...DEFAULT_LIGHT.direction], color: [...DEFAULT_LIGHT.color] };
+        this.light = { ...HYBRID_DEFAULT_LIGHT, direction: [...HYBRID_DEFAULT_LIGHT.direction], color: [...HYBRID_DEFAULT_LIGHT.color] };
+        this.lightUniforms = null;
+        this.shadowUniforms = null;
         this.initialized = false;
         this.destroyed = false;
         this.drawable = null;
@@ -162,6 +170,8 @@ export class HybridShadowRenderer extends Renderer {
         this.visibilityFallback = createHybridVisibilityFallback(this.device);
         this.lightBuffer = createUniformBuffer(this.device, HYBRID_LIGHT_UNIFORM_SIZE);
         this.shadowUniformBuffer = createUniformBuffer(this.device, HYBRID_SHADOW_UNIFORM_SIZE);
+        this.lightUniforms = createUniformMirror(this.lightBuffer, HYBRID_LIGHT_UNIFORM_SIZE);
+        this.shadowUniforms = createUniformMirror(this.shadowUniformBuffer, HYBRID_SHADOW_UNIFORM_SIZE);
         this.initialized = true;
     }
 
@@ -283,7 +293,7 @@ export class HybridShadowRenderer extends Renderer {
             packedScene,
             sceneResources,
             sceneBindGroup: this._createShadowSceneBindGroup(sceneResources),
-            modelKey: matrixKey(userModel),
+            modelMatrix: Float64Array.from(userModel),
             geometryRevision: revisions.geometryRevision,
             sourceInstanceRevision: revisions.instanceRevision,
             dynamicInstanceRevision: revisions.instanceRevision,
@@ -298,7 +308,6 @@ export class HybridShadowRenderer extends Renderer {
             geometryRevision: drawable.rayTracing.geometryRevision ?? 0,
             instanceRevision: drawable.rayTracing.instanceRevision ?? 0,
         };
-        const nextModelKey = matrixKey(userModel);
         const needsFullRebuild = !state.shadow
             || state.shadow.baseScene !== baseScene
             || state.shadow.geometryRevision !== revisions.geometryRevision;
@@ -307,7 +316,7 @@ export class HybridShadowRenderer extends Renderer {
             state.shadow = this._createFullShadowState(baseScene, userModel, revisions);
             return state.shadow;
         }
-        const transformChanged = state.shadow.modelKey !== nextModelKey
+        const transformChanged = !matrixEquals(state.shadow.modelMatrix, userModel)
             || state.shadow.sourceInstanceRevision !== revisions.instanceRevision;
         if (!transformChanged) return state.shadow;
 
@@ -329,10 +338,10 @@ export class HybridShadowRenderer extends Renderer {
             Object.assign(state.shadow, {
                 effectiveScene,
                 acceleration,
-                modelKey: nextModelKey,
                 sourceInstanceRevision: revisions.instanceRevision,
                 dynamicInstanceRevision,
             });
+            state.shadow.modelMatrix.set(userModel);
         } catch (error) {
             if (!/requires stable instance, node, and leaf counts/.test(error.message)) throw error;
             this._destroyShadowState(state);
@@ -357,11 +366,17 @@ export class HybridShadowRenderer extends Renderer {
                 primitives: meshPrimitives.map((primitive) => {
                     const frameBuffer = createUniformBuffer(this.device, HYBRID_FRAME_UNIFORM_SIZE);
                     const materialBuffer = createUniformBuffer(this.device, HYBRID_MATERIAL_UNIFORM_SIZE);
+                    const model = new Float32Array(16);
                     return {
                         frameBuffer,
                         materialBuffer,
                         frameData: new Float32Array(HYBRID_FRAME_UNIFORM_SIZE / 4),
-                        materialData: new Float32Array(HYBRID_MATERIAL_UNIFORM_SIZE / 4),
+                        material: createUniformMirror(materialBuffer, HYBRID_MATERIAL_UNIFORM_SIZE),
+                        // Model-to-inverse cache: `inverse` is valid for the float32 model whose bits are inverseSourceWords.
+                        model,
+                        modelWords: new Uint32Array(model.buffer),
+                        inverse: null,
+                        inverseSourceWords: new Uint32Array(16),
                         frameBindGroup: this.device.createBindGroup({
                             layout: this.layouts.frame,
                             entries: [{ binding: 0, resource: { buffer: frameBuffer } }],
@@ -433,45 +448,49 @@ export class HybridShadowRenderer extends Renderer {
     }
 
     _uploadPrimitive(frame, primitive, state) {
-        const userModel = frame.sceneState.modelViewMatrix || createIdentityMatrix();
-        const model = multiplyMatrices(userModel, primitive.worldMatrix || createIdentityMatrix());
-        const inverseModel = invertMatrix(model);
+        const userModel = frame.sceneState.modelViewMatrix || IDENTITY_MATRIX;
+        multiplyMatricesInto(state.model, userModel, primitive.worldMatrix || IDENTITY_MATRIX);
+        // Recompute the inverse only when the model bits change. Assigning
+        // `inverse` before the key means a singular model still throws here.
+        if (!state.inverse || !sameWords(state.modelWords, state.inverseSourceWords)) {
+            state.inverse = invertMatrix(state.model);
+            state.inverseSourceWords.set(state.modelWords);
+        }
         state.frameData.set(frame.projectionMatrix, 0);
         state.frameData.set(frame.viewMatrix, 16);
-        state.frameData.set(model, 32);
-        state.frameData.set(inverseModel, 48);
+        state.frameData.set(state.model, 32);
+        state.frameData.set(state.inverse, 48);
         frame.device.queue.writeBuffer(state.frameBuffer, 0, state.frameData);
 
-        state.materialData.fill(0);
-        state.materialData.set(primitive.material?.baseColor || [1, 1, 1, 1], 0);
-        new Uint32Array(state.materialData.buffer)[4] = primitive.texture ? 1 : 0;
-        frame.device.queue.writeBuffer(state.materialBuffer, 0, state.materialData);
+        const material = state.material;
+        material.data.fill(0);
+        material.data.set(primitive.material?.baseColor || DEFAULT_BASE_COLOR, 0);
+        material.words[4] = primitive.texture ? 1 : 0;
+        flushUniformMirror(frame.device.queue, material);
     }
 
     _uploadLight() {
-        const data = new Float32Array(HYBRID_LIGHT_UNIFORM_SIZE / 4);
-        data.set(this.light.type === 'point' ? this.light.position : this.light.direction, 0);
-        data[3] = LIGHT_TYPE[this.light.type];
-        data.set(this.light.color, 4);
-        data[7] = this.light.intensity;
-        data[8] = this.light.ambient;
-        data[9] = this.light.exposure;
-        this.device.queue.writeBuffer(this.lightBuffer, 0, data);
+        const light = this.lightUniforms;
+        light.data.set(this.light.type === 'point' ? this.light.position : this.light.direction, 0);
+        light.data[3] = LIGHT_TYPE[this.light.type];
+        light.data.set(this.light.color, 4);
+        light.data[7] = this.light.intensity;
+        light.data[8] = this.light.ambient;
+        light.data[9] = this.light.exposure;
+        flushUniformMirror(this.device.queue, light);
     }
 
     _uploadShadowUniforms(shadowState, width, height) {
-        const buffer = new ArrayBuffer(HYBRID_SHADOW_UNIFORM_SIZE);
-        const floats = new Float32Array(buffer);
-        const integers = new Uint32Array(buffer);
-        floats.set(this.light.type === 'point' ? this.light.position : this.light.direction, 0);
-        floats[3] = LIGHT_TYPE[this.light.type];
+        const uniforms = this.shadowUniforms;
+        uniforms.data.set(this.light.type === 'point' ? this.light.position : this.light.direction, 0);
+        uniforms.data[3] = LIGHT_TYPE[this.light.type];
         const sceneRadius = shadowState.effectiveScene.bounds?.radius || 0;
-        floats[4] = 1e-4 * Math.max(1, sceneRadius);
-        floats[5] = Math.max(1, sceneRadius * 4); // Twice the scene diagonal.
-        integers[8] = width;
-        integers[9] = height;
-        integers[10] = shadowState.packedScene.metadata.tlasNodeCount > 0 ? FRAME_FLAG_HAS_TLAS : 0;
-        this.device.queue.writeBuffer(this.shadowUniformBuffer, 0, buffer);
+        uniforms.data[4] = 1e-4 * Math.max(1, sceneRadius);
+        uniforms.data[5] = Math.max(1, sceneRadius * 4); // Twice the scene diagonal.
+        uniforms.words[8] = width;
+        uniforms.words[9] = height;
+        uniforms.words[10] = shadowState.packedScene.metadata.tlasNodeCount > 0 ? FRAME_FLAG_HAS_TLAS : 0;
+        flushUniformMirror(this.device.queue, uniforms);
     }
 
     record(frame, drawable) {
@@ -479,7 +498,7 @@ export class HybridShadowRenderer extends Renderer {
         this.prepare(drawable);
         const state = this.drawableStates.get(drawable);
         if (!state?.meshPrimitives.length || frame.width < 1 || frame.height < 1) return;
-        const userModel = frame.sceneState.modelViewMatrix || createIdentityMatrix();
+        const userModel = frame.sceneState.modelViewMatrix || IDENTITY_MATRIX;
         const shadowState = this._ensureShadowScene(state, drawable, userModel);
         this._ensureGBuffer(frame.width, frame.height);
         this._ensureCompositeBindGroup();
@@ -581,6 +600,8 @@ export class HybridShadowRenderer extends Renderer {
         this.defaultTexture = null;
         this.lightBuffer = null;
         this.shadowUniformBuffer = null;
+        this.lightUniforms = null;
+        this.shadowUniforms = null;
         this.compositeBindGroup = null;
         this.shadowAttachmentBindGroup = null;
         this.shadowPipeline = null;

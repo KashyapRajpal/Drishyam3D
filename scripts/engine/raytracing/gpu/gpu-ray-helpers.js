@@ -1,7 +1,9 @@
 import { DIAGNOSTICS_SIZE, FRAME_UNIFORM_SIZE } from './gpu-ray-layout.js';
 
 export const REQUIRED_STORAGE_BUFFERS_PER_STAGE = 7;
-export const ACCUMULATION_FORMAT = 'rgba16float';
+// rgba32float: a half-precision running average stalls once the per-sample update
+// falls below half a f16 ulp (see __tests__/gpu-ray-helpers.test.js).
+export const ACCUMULATION_FORMAT = 'rgba32float';
 export const DISPLAY_UNIFORM_SIZE = 16;
 
 const SCENE_BUFFER_NAMES = Object.freeze([
@@ -13,6 +15,9 @@ const SCENE_BUFFER_NAMES = Object.freeze([
     'materials',
 ]);
 const destroyedGpuResources = new WeakSet();
+const FLOAT32_EXPONENT_MASK = 0x7f800000;
+const float32Scratch = new Float32Array(1);
+const uint32Scratch = new Uint32Array(float32Scratch.buffer);
 
 function alignTo4(value) {
     if (!Number.isSafeInteger(value) || value < 0) throw new Error('GPU buffer size must be a non-negative safe integer.');
@@ -27,6 +32,15 @@ function resolveLayout(layoutOrPipeline, groupIndex) {
     if (layoutOrPipeline?.getBindGroupLayout) return layoutOrPipeline.getBindGroupLayout(groupIndex);
     if (!layoutOrPipeline) throw new Error('A bind-group layout or pipeline is required.');
     return layoutOrPipeline;
+}
+
+/**
+ * JS reference of the shader's bit-pattern non-finite test (isNonFiniteF32 in raytrace.wgsl).
+ * Exponent bits all set means NaN or +/-Infinity; comparisons like x != x are not relied upon.
+ */
+export function isNonFiniteFloat32(value) {
+    float32Scratch[0] = value;
+    return (uint32Scratch[0] & FLOAT32_EXPONENT_MASK) === FLOAT32_EXPONENT_MASK;
 }
 
 function destroyOnce(resource) {
@@ -161,9 +175,10 @@ export function uploadGpuRayFrameUniforms(device, resources, packedUniforms) {
     device.queue.writeBuffer(resources.uniformBuffer, 0, packedUniforms);
 }
 
-export function clearGpuRayDiagnostics(device, resources) {
+/** Zeroes the diagnostics counters inside the frame's command encoder (buffer has COPY_DST). */
+export function clearGpuRayDiagnostics(encoder, resources) {
     if (resources?.destroyed) return;
-    device.queue.writeBuffer(resources.diagnosticsBuffer, 0, new Uint32Array(DIAGNOSTICS_SIZE / 4));
+    encoder.clearBuffer(resources.diagnosticsBuffer, 0, DIAGNOSTICS_SIZE);
 }
 
 export function destroyGpuRayFrameResources(resources) {

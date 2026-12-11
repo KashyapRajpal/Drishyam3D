@@ -24,9 +24,14 @@ function normalizeInteger(value, info) {
     return value / info.unsignedMax;
 }
 
+// glTF data is little-endian. A typed array reads host byte order, so the bulk copy
+// below is only equivalent to the DataView path on little-endian hosts.
+const HOST_IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+
 /**
  * Decodes one accessor into a tightly packed typed array.
- * DataView reads make byte-strided and otherwise misaligned sources safe.
+ * DataView reads make byte-strided and otherwise misaligned sources safe; a bulk
+ * slice() copy handles the common tightly packed, aligned, non-normalized case.
  */
 export function decodeGltfAccessor(gltf, buffers, accessorIndex, label = `Accessor ${accessorIndex}`) {
     const accessor = gltf.accessors?.[accessorIndex];
@@ -63,16 +68,21 @@ export function decodeGltfAccessor(gltf, buffers, accessorIndex, label = `Access
     }
 
     const OutputType = accessor.normalized ? Float32Array : component.ArrayType;
-    const output = new OutputType(accessor.count * componentCount);
-    const view = new DataView(bufferData);
     const firstByte = viewStart + accessorOffset;
-    for (let elementIndex = 0; elementIndex < accessor.count; elementIndex += 1) {
-        const elementOffset = firstByte + elementIndex * byteStride;
-        for (let componentIndex = 0; componentIndex < componentCount; componentIndex += 1) {
-            const value = component.read(view, elementOffset + componentIndex * component.bytes);
-            output[elementIndex * componentCount + componentIndex] = accessor.normalized
-                ? normalizeInteger(value, component)
-                : value;
+    let output;
+    if (HOST_IS_LITTLE_ENDIAN && !accessor.normalized && byteStride === elementBytes && firstByte % component.bytes === 0) {
+        output = new OutputType(bufferData.slice(firstByte, firstByte + accessor.count * elementBytes));
+    } else {
+        output = new OutputType(accessor.count * componentCount);
+        const view = new DataView(bufferData);
+        for (let elementIndex = 0; elementIndex < accessor.count; elementIndex += 1) {
+            const elementOffset = firstByte + elementIndex * byteStride;
+            for (let componentIndex = 0; componentIndex < componentCount; componentIndex += 1) {
+                const value = component.read(view, elementOffset + componentIndex * component.bytes);
+                output[elementIndex * componentCount + componentIndex] = accessor.normalized
+                    ? normalizeInteger(value, component)
+                    : value;
+            }
         }
     }
     return {

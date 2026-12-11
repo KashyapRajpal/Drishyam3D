@@ -266,3 +266,49 @@ describe('radixSortIndices — full sort', () => {
     expect(RADIX_PASSES % 2).toBe(0);
   });
 });
+
+describe('unstable scatter breaks LSD', () => {
+  // Same as the reference scatter, but same-digit elements within a block land
+  // in *reverse* input order — the worst case of what an atomicAdd-ranked GPU
+  // scatter may do. Placement per (digit, block) slice is still exact.
+  function reversedScatter(keysIn, idxIn, keysOut, idxOut, base, pass, blockSize) {
+    const blockCount = Math.ceil(keysIn.length / blockSize);
+    for (let b = 0; b < blockCount; b++) {
+      const start = b * blockSize;
+      const end = Math.min(start + blockSize, keysIn.length);
+      const counts = new Uint32Array(RADIX_BUCKETS);
+      for (let i = start; i < end; i++) counts[digitOf(keysIn[i], pass)]++;
+      const cursor = new Uint32Array(RADIX_BUCKETS);
+      for (let i = start; i < end; i++) {
+        const digit = digitOf(keysIn[i], pass);
+        const dst = base[digit * blockCount + b] + counts[digit] - 1 - cursor[digit]++;
+        keysOut[dst] = keysIn[i];
+        idxOut[dst] = idxIn[i];
+      }
+    }
+  }
+
+  function lsdSort(keys, scatterFn, blockSize) {
+    let kA = Uint32Array.from(keys), iA = Uint32Array.from(keys, (_, i) => i);
+    let kB = new Uint32Array(keys.length), iB = new Uint32Array(keys.length);
+    for (let pass = 0; pass < RADIX_PASSES; pass++) {
+      const base = exclusiveScan(histogram(kA, pass, blockSize));
+      scatterFn(kA, iA, kB, iB, base, pass, blockSize);
+      [kA, kB, iA, iB] = [kB, kA, iB, iA];
+    }
+    return kA;
+  }
+
+  const isSorted = (a) => a.every((v, i) => i === 0 || a[i - 1] <= v);
+
+  test('distinct keys come out unsorted when a pass reorders its ties', () => {
+    // Keys share low bytes but differ in high bytes — the tile renderer's shape:
+    // (tile id | depth) with many entries per tile.
+    const keys = [];
+    for (let tile = 0; tile < 64; tile++) for (let d = 0; d < 32; d++) keys.push(((tile << 21) | (d * 977)) >>> 0);
+    const shuffled = keys.map((k, i) => ({ k, r: (i * 2654435761) >>> 0 })).sort((a, b) => a.r - b.r).map((e) => e.k);
+
+    expect(isSorted(Array.from(lsdSort(shuffled, scatter, 256)))).toBe(true);
+    expect(isSorted(Array.from(lsdSort(shuffled, reversedScatter, 256)))).toBe(false);
+  });
+});

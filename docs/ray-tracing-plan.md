@@ -600,7 +600,7 @@ Use this bind-group contract for `raytrace.wgsl`:
 | `0/6` | read-only material storage buffer |
 | `0/7` | read-write diagnostics storage buffer |
 | `1/0` | previous accumulation sampled texture |
-| `1/1` | next accumulation `rgba16float` write-only storage texture |
+| `1/1` | next accumulation `rgba32float` write-only storage texture |
 
 The trace stage uses seven storage buffers. Capability detection must verify
 `device.limits.maxStorageBuffersPerShaderStage >= 7` and return a clear unavailable reason
@@ -862,14 +862,22 @@ backend instance so canvas replacement does not require asset re-import.
 2. **Display render pass** — fullscreen triangle; read the running average, tone-map,
    convert to sRGB, and write `targetView`.
 
-Use ping-pong `rgba16float` accumulation textures because a shader must not sample and
-write the same texture in one pass. To avoid half-float overflow, RGB stores a running
-average, not an ever-growing sum:
+Use ping-pong `rgba32float` accumulation textures because a shader must not sample and
+write the same texture in one pass. (These were `rgba16float` until 2026-11-17. At high
+sample counts the half-float running average stalled, so the target moved to 32-bit float.)
+RGB stores a running average, not an ever-growing sum:
 `next = (previous * oldSpp + batchSampleSum) / (oldSpp + batchSpp)`; alpha is `1`.
 The display pass therefore reads the average directly (it does not divide again). Store
 sample count in a uniform `u32` while every pixel receives the same number of samples.
 Recreate both textures on resize. A reset sets sample count to zero and clears both
 textures before the next trace dispatch.
+
+**Max samples cap (2026-11-17).** The progressive path-tracing panel has a "Max samples"
+slider (1..100000, default 100000, logarithmic), gated as `sampleCap` in
+`ui/src/scene-features.js` and shown for CPU and GPU path tracing only. Accumulation stops
+when the sample count reaches the cap. Lowering the cap below the current count stops
+accumulation immediately, and raising it resumes without a reset. Progress shows as
+`spp / cap`.
 
 The renderer owns pipelines, bind groups, accumulation textures, scene storage buffers,
 and diagnostics. It borrows `frame.targetView`, device, camera matrices, and the immutable
@@ -1627,7 +1635,7 @@ RT-016A for presentation integration.
 
 - Pack the exact Phase 2 scene/BLAS/TLAS into storage buffers.
 - Add a `RayTraceRenderer` with:
-  1. an `rgba16float` accumulation texture,
+  1. an `rgba32float` accumulation texture (`rgba16float` in the original plan),
   2. a compute pass that traces one or more samples per pixel,
   3. a display/tone-map pass to the swap-chain texture,
   4. reset logic keyed to camera/scene/settings revisions.
@@ -1683,8 +1691,8 @@ camera or light moves, with the shadow pass time visible in the stats overlay.
 - Add `Examples > Cornell Box` and make it select the last-used CPU/GPU ray execution
   mode. Do not package the Cornell Box as glTF; procedural data is deterministic and
   easier to test.
-- Add compact controls for SPP, max bounces, samples/frame, light type/intensity, shadow
-  softness, accumulation reset, and pause/resume.
+- Add compact controls for SPP, max bounces, samples/frame, the max-samples cap, light
+  type/intensity, shadow softness, accumulation reset, and pause/resume.
 - Disable invalid combinations with an explanation: GPU modes require WebGPU; splats stay
   on their existing renderers; CPU mode uses a conservative resolution/sample preset.
 - Preserve the active parsed scene and camera across mode changes. Rebuild BLASes only for

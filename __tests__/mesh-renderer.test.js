@@ -126,6 +126,26 @@ describe('MeshRenderer primitive draw contract', () => {
     expect([...materialWrites[1].subarray(0, 4)]).toEqual([0, 1, 0, 1]);
   });
 
+  test('uploads a primitive material once, and again only after its bytes change', () => {
+    const drawable = {
+      kind: 'mesh',
+      primitives: [{ buffers: buffers('m'), texture: null, indexCount: 3, material: { baseColor: [1, 0, 0, 1] } }],
+    };
+    const { renderer, device, frame } = harness();
+    const materialBuffer = () => renderer.drawableStates.get(drawable).primitiveStates[0].materialBuffer;
+    const materialWrites = () => device.queue.writeBuffer.mock.calls.filter((call) => call[0] === materialBuffer());
+
+    for (let i = 0; i < 5; i++) renderer.record(frame, drawable);
+    expect(materialWrites()).toHaveLength(1);
+
+    drawable.primitives[0].material.baseColor[0] = 0; // in-place edit, same array identity
+    renderer.record(frame, drawable);
+    renderer.record(frame, drawable);
+    const writes = materialWrites();
+    expect(writes).toHaveLength(2);
+    expect([...writes[1][2].subarray(0, 4)]).toEqual([0, 0, 0, 1]);
+  });
+
   test('releases shared primitive resources and owned uniforms exactly once', () => {
     const sharedBuffers = buffers('shared');
     const sharedTexture = { createView: jest.fn(), destroy: jest.fn() };

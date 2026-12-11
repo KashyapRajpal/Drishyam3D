@@ -58,6 +58,7 @@ describe('createSplatPipeline', () => {
     expect(payload.count).toBe(2);
     expect(payload.shDegree).toBe(parsed.shDegree);
     expect(payload.bounds).toEqual(parsed.bounds);
+    expect(payload.sourceTransform).toEqual(parsed.sourceTransform);
     expect(Array.from(payload.positions)).toEqual(Array.from(parsed.positions));
     expect(Array.from(payload.packed)).toEqual(Array.from(packSplats(parsed)));
   });
@@ -66,36 +67,25 @@ describe('createSplatPipeline', () => {
     const payload = createSplatPipeline().load(buildPly([V0, V1]), true);
 
     const mirrored = normalizeInPlace(mirrorYInPlace(parsePly(buildPly([V0, V1]))));
+    expect(payload.sourceTransform).toEqual(mirrored.sourceTransform);
     expect(Array.from(payload.positions)).toEqual(Array.from(mirrored.positions));
     expect(Array.from(payload.packed)).toEqual(Array.from(packSplats(mirrored)));
   });
 
-  test('setFlip toggles between flipped and unflipped packs', () => {
+  test('exposes no setFlip: the pipeline keeps no cloud to re-pack', () => {
     const pipeline = createSplatPipeline();
-    const unflipped = pipeline.load(buildPly([V0, V1]), false);
-
-    // setFlip mirrors the already-normalized cloud, which is centered on the
-    // origin — so the expectation normalizes first, then mirrors.
-    const flipped = pipeline.setFlip(true);
-    const mirrored = mirrorYInPlace(normalizeInPlace(parsePly(buildPly([V0, V1]))));
-    expect(Array.from(flipped.packed)).toEqual(Array.from(packSplats(mirrored)));
-
-    // Toggling back reproduces the original unflipped pack (mirror is its own inverse).
-    const back = pipeline.setFlip(false);
-    expect(Array.from(back.packed)).toEqual(Array.from(unflipped.packed));
+    expect(pipeline.setFlip).toBeUndefined();
+    pipeline.load(buildPly([V0, V1]), false);
+    expect(pipeline.setFlip).toBeUndefined();
   });
 
-  test('setFlip returns null when the flip state is unchanged', () => {
-    const pipeline = createSplatPipeline();
-    pipeline.load(buildPly([V0]), true);
-    expect(pipeline.setFlip(true)).toBeNull();
+  test('payload positions own their buffer exactly, so transferring it moves nothing else', () => {
+    const payload = createSplatPipeline().load(buildPly([V0, V1]), false);
+    expect(payload.positions.byteOffset).toBe(0);
+    expect(payload.positions.buffer.byteLength).toBe(payload.positions.byteLength);
   });
 
-  test('setFlip returns null before any load', () => {
-    expect(createSplatPipeline().setFlip(true)).toBeNull();
-  });
-
-  test('payload arrays are copies, not views into shared state', () => {
+  test('each load returns its own buffers', () => {
     const pipeline = createSplatPipeline();
     const a = pipeline.load(buildPly([V0, V1]), false);
     const b = pipeline.load(buildPly([V0, V1]), false);
@@ -126,5 +116,22 @@ describe('payloadTransferables', () => {
 
   test('returns empty for a null payload', () => {
     expect(payloadTransferables(null)).toEqual([]);
+  });
+});
+
+describe('splat pipeline cull grid', () => {
+  test('the payload carries the cull grid, built in the pipeline from the final centers', () => {
+    // eslint-disable-next-line global-require
+    const { buildCullGrid } = require('../scripts/engine/ordering/spatial/grid.js');
+    const vertices = Array.from({ length: 50 }, (_, i) => ({
+      x: Math.sin(i), y: Math.cos(i * 1.3), z: i * 0.05, opacity: 1,
+      scale_0: -2, scale_1: -2, scale_2: -2, rot_0: 1,
+    }));
+    const payload = createSplatPipeline().load(buildPly(vertices), true);
+    const expected = buildCullGrid(payload.positions, payload.count);
+    expect(payload.cullGrid.dim).toBe(16);
+    expect(Array.from(payload.cullGrid.cellStart)).toEqual(Array.from(expected.cellStart));
+    expect(Array.from(payload.cullGrid.bounds)).toEqual(Array.from(expected.bounds));
+    expect(payload.cullGrid.splatOrder).toBeUndefined();
   });
 });
