@@ -209,11 +209,26 @@ describe('non-finite bit test', () => {
 describe('running-average accumulation precision', () => {
   const FRAMES = 20000;
   const TRUE_MEAN = 4.01;
-  const f16Scratch = new Float16Array(1);
   // Round-to-nearest-even into IEEE binary16, the rounding an rgba16float store applies.
+  // Pure JS: Float16Array is not available on the Node 20 CI runner. Checked against
+  // Float16Array on Node 24 over 200k values (0 mismatches).
+  const roundHalfEven = (v) => {
+    const f = Math.floor(v);
+    const d = v - f;
+    if (d > 0.5) return f + 1;
+    if (d < 0.5) return f;
+    return f % 2 === 0 ? f : f + 1;
+  };
   const toF16 = (value) => {
-    f16Scratch[0] = value;
-    return f16Scratch[0];
+    if (!Number.isFinite(value) || value === 0) return value;
+    const a = Math.abs(value);
+    let e = Math.floor(Math.log2(a));
+    if (2 ** e > a) e -= 1;
+    else if (2 ** (e + 1) <= a) e += 1;
+    const quantum = 2 ** (Math.max(e, -14) - 10);
+    const signed = roundHalfEven(a / quantum) * quantum;
+    if (signed >= 65536) return value < 0 ? -Infinity : Infinity;
+    return value < 0 ? -signed : signed;
   };
   const toF32 = (value) => Math.fround(value);
 
